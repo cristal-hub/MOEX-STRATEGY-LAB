@@ -58,8 +58,11 @@ def _overview_markdown(results: Dict[str, Any]) -> str:
                  f"рассчитан из SHA256 данных, настроек и кода)")
     parts.append(f"- период данных: {results.get('period', {}).get('start')} … "
                  f"{results.get('period', {}).get('end')}")
-    parts.append(f"- таймфреймы (по медианному интервалу): "
-                 f"{', '.join(f'{t}: {v['timeframe']}' for t, v in sorted(results.get('data_summary', {}).items())) or 'нет данных'}")
+    timeframe_summary = ", ".join(
+        "{}: {}".format(t, v["timeframe"])
+        for t, v in sorted(results.get("data_summary", {}).items())
+    ) or "нет данных"
+    parts.append(f"- таймфреймы (по медианному интервалу): {timeframe_summary}")
     parts.append(f"- горизонт анализа (primary): {ph} баров; все горизонты: "
                  f"{settings['event_study']['horizons']}")
     parts.append("- данные: OHLCV, загруженные владельцем проекта из файлов "
