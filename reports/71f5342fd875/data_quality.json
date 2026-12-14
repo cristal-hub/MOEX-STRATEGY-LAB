@@ -1,0 +1,459 @@
+{
+  "reports": {
+    "GAZP": {
+      "errors": [],
+      "rows": 2100,
+      "stats": {
+        "conflicting_duplicates": 0,
+        "exact_duplicates": 0,
+        "first_timestamp": "2025-06-02 10:00:00",
+        "gaps_found": 19,
+        "last_timestamp": "2025-06-27 18:40:00",
+        "median_interval_minutes": 5.0,
+        "ohlc_violations": 0,
+        "order_violations": 0,
+        "rows": 2100
+      },
+      "status": "warnings",
+      "ticker": "GAZP",
+      "warnings": [
+        {
+          "code": "GAPS",
+          "count": 19,
+          "examples": [
+            {
+              "file_row": 107,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 212,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 317,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 422,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 527,
+              "gap_minutes": 3800.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 632,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 737,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 842,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 947,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 1052,
+              "gap_minutes": 3800.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 1157,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 1262,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 1367,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 1472,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 1577,
+              "gap_minutes": 3800.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 1682,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 1787,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 1892,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 1997,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            }
+          ],
+          "message": "аномальные интервалы между свечами (могут быть пропусками данных или плановыми перерывами торговой сессии)"
+        }
+      ]
+    },
+    "LKOH": {
+      "errors": [
+        {
+          "code": "PARSE_NUMERIC",
+          "count": 1,
+          "examples": [
+            {
+              "detail": "close не является числом",
+              "file_row": 802
+            }
+          ],
+          "message": "не-числовые значения в колонке 'close'"
+        },
+        {
+          "code": "OHLC_VIOLATION",
+          "count": 1,
+          "examples": [
+            {
+              "detail": "ts=2025-06-02 14:10:00 O=5982.64 H=5977.06 L=5974.79 C=5978.06",
+              "file_row": 52
+            }
+          ],
+          "message": "нарушение OHLC: high < max(open, close) или low > min(open, close) или high < low"
+        },
+        {
+          "code": "NEGATIVE_VOLUME",
+          "count": 1,
+          "examples": [
+            {
+              "detail": "volume=-500.0",
+              "file_row": 122
+            }
+          ],
+          "message": "объём < 0"
+        },
+        {
+          "code": "DUPLICATE_CONFLICT",
+          "count": 2,
+          "examples": [
+            {
+              "detail": "timestamp=2025-06-09 16:10:00",
+              "file_row": 602
+            },
+            {
+              "detail": "timestamp=2025-06-09 16:10:00",
+              "file_row": 603
+            }
+          ],
+          "message": "конфликтующие дубликаты: один timestamp с разными OHLCV; выбор 'правильной' строки автоматически невозможен — тикер будет исключён из анализа"
+        }
+      ],
+      "rows": 2102,
+      "stats": {
+        "conflicting_duplicates": 2,
+        "exact_duplicates": 1,
+        "first_timestamp": "2025-06-02 10:00:00",
+        "gaps_found": 19,
+        "last_timestamp": "2025-06-27 18:40:00",
+        "median_interval_minutes": 5.0,
+        "ohlc_violations": 1,
+        "order_violations": 1,
+        "rows": 2102
+      },
+      "status": "errors",
+      "ticker": "LKOH",
+      "warnings": [
+        {
+          "code": "DUPLICATE_EXACT",
+          "count": 1,
+          "examples": [
+            {
+              "detail": "строка 302",
+              "file_row": 302
+            }
+          ],
+          "message": "полные дубликаты строк (при анализе будут удалены с пометкой в отчёте)"
+        },
+        {
+          "code": "ORDER_VIOLATION",
+          "count": 1,
+          "examples": [
+            {
+              "detail": "timestamp=2025-06-05 17:00:00",
+              "file_row": 403
+            }
+          ],
+          "message": "нарушение временного порядка (строки идут не по времени; при анализе данные будут отсортированы, ошибка останется в отчёте)"
+        },
+        {
+          "code": "GAPS",
+          "count": 19,
+          "examples": [
+            {
+              "file_row": 107,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 212,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 318,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 423,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 528,
+              "gap_minutes": 3800.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 634,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 739,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 844,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 949,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 1054,
+              "gap_minutes": 3800.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 1159,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 1264,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 1369,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 1474,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 1579,
+              "gap_minutes": 3800.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 1684,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 1789,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 1894,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 1999,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            }
+          ],
+          "message": "аномальные интервалы между свечами (могут быть пропусками данных или плановыми перерывами торговой сессии)"
+        }
+      ]
+    },
+    "SBER": {
+      "errors": [],
+      "rows": 2100,
+      "stats": {
+        "conflicting_duplicates": 0,
+        "exact_duplicates": 0,
+        "first_timestamp": "2025-06-02 10:00:00",
+        "gaps_found": 19,
+        "last_timestamp": "2025-06-27 18:40:00",
+        "median_interval_minutes": 5.0,
+        "ohlc_violations": 0,
+        "order_violations": 0,
+        "rows": 2100
+      },
+      "status": "warnings",
+      "ticker": "SBER",
+      "warnings": [
+        {
+          "code": "GAPS",
+          "count": 19,
+          "examples": [
+            {
+              "file_row": 107,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 212,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 317,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 422,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 527,
+              "gap_minutes": 3800.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 632,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 737,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 842,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 947,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 1052,
+              "gap_minutes": 3800.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 1157,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 1262,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 1367,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 1472,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 1577,
+              "gap_minutes": 3800.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 1682,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 1787,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 1892,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            },
+            {
+              "file_row": 1997,
+              "gap_minutes": 920.0,
+              "median_interval_minutes": 5.0
+            }
+          ],
+          "message": "аномальные интервалы между свечами (могут быть пропусками данных или плановыми перерывами торговой сессии)"
+        }
+      ]
+    }
+  },
+  "summary": {
+    "status_errors": 1,
+    "status_ok": 0,
+    "status_warnings": 2,
+    "tickers_total": 3,
+    "tz_alignment": {
+      "reference_ticker": "GAZP",
+      "tickers": {
+        "LKOH": {
+          "best_match": 1.0,
+          "best_shift_hours": 0,
+          "match_at_zero": 1.0
+        },
+        "SBER": {
+          "best_match": 1.0,
+          "best_shift_hours": 0,
+          "match_at_zero": 1.0
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "description": "Список исследуемых инструментов MOEX. Инструменты НЕ зашиты в код: лаборатория обрабатывает только тикеры из этого списка. Количество настраивается — добавляйте/удаляйте записи freely.",
+  "instruments": [
+    {
+      "ticker": "SBER",
+      "name": "Сбербанк",
+      "expected_timeframe": "5m",
+      "data_file_hint": "data/raw/SBER_5m.csv (или имя файла, содержащее тикер)",
+      "notes": "Данные должны быть загружены владельцем проекта вручную. RESEARCH ONLY."
+    },
+    {
+      "ticker": "GAZP",
+      "name": "Газпром",
+      "expected_timeframe": "5m",
+      "data_file_hint": "data/raw/GAZP_5m.csv",
+      "notes": ""
+    },
+    {
+      "ticker": "LKOH",
+      "name": "Лукойл",
+      "expected_timeframe": "5m",
+      "data_file_hint": "data/raw/LKOH_5m.csv",
+      "notes": ""
+    },
+    {
+      "ticker": "VTBR",
+      "name": "ВТБ",
+      "expected_timeframe": "5m",
+      "data_file_hint": "data/raw/VTBR_5m.csv",
+      "notes": ""
+    },
+    {
+      "ticker": "ROSN",
+      "name": "Роснефть",
+      "expected_timeframe": "5m",
+      "data_file_hint": "data/raw/ROSN_5m.csv",
+      "notes": ""
+    }
+  ]
+}

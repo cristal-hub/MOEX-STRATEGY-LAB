@@ -1,0 +1,147 @@
+{
+  "instruments": [
+    {
+      "data_file_hint": "data/raw/SBER_5m.csv (или имя файла, содержащее тикер)",
+      "expected_timeframe": "5m",
+      "name": "Сбербанк",
+      "notes": "Данные должны быть загружены владельцем проекта вручную. RESEARCH ONLY.",
+      "ticker": "SBER"
+    },
+    {
+      "data_file_hint": "data/raw/GAZP_5m.csv",
+      "expected_timeframe": "5m",
+      "name": "Газпром",
+      "notes": "",
+      "ticker": "GAZP"
+    },
+    {
+      "data_file_hint": "data/raw/LKOH_5m.csv",
+      "expected_timeframe": "5m",
+      "name": "Лукойл",
+      "notes": "",
+      "ticker": "LKOH"
+    },
+    {
+      "data_file_hint": "data/raw/VTBR_5m.csv",
+      "expected_timeframe": "5m",
+      "name": "ВТБ",
+      "notes": "",
+      "ticker": "VTBR"
+    },
+    {
+      "data_file_hint": "data/raw/ROSN_5m.csv",
+      "expected_timeframe": "5m",
+      "name": "Роснефть",
+      "notes": "",
+      "ticker": "ROSN"
+    }
+  ],
+  "settings": {
+    "_comment": "Настройки исследования MOEX-STRATEGY-LAB. Все пороги и окна задаются здесь, не в коде. Отсутствующие ключи берутся из встроенных значений по умолчанию (research/config.py). RESEARCH ONLY.",
+    "analysis": {
+      "drop_error_rows": true,
+      "drop_exact_duplicates": true,
+      "exclude_ticker_on_conflicting_duplicates": true
+    },
+    "data": {
+      "glm_reports_dir": "glm_reports",
+      "raw_dir": "data/raw",
+      "reports_dir": "reports"
+    },
+    "detectors": {
+      "breakout": {
+        "cooldown_bars": 0,
+        "window": 20
+      },
+      "directional_sequence": {
+        "cooldown_bars": 0,
+        "count": 5
+      },
+      "high_volume": {
+        "cooldown_bars": 10,
+        "mult": 3.0,
+        "window": 30
+      },
+      "impulse": {
+        "atr_mult": 2.0,
+        "lookback": 3
+      },
+      "pullback": {
+        "depth_atr_mult": 0.5,
+        "impulse_atr_mult": 2.0,
+        "impulse_lookback": 3,
+        "recent_bars": 10
+      },
+      "return_to_range": {
+        "cooldown_bars": 1,
+        "window": 20
+      },
+      "volatility_expansion": {
+        "cooldown_bars": 10,
+        "percentile": 0.85,
+        "window": 100
+      },
+      "volatility_squeeze": {
+        "cooldown_bars": 10,
+        "percentile": 0.15,
+        "window": 100
+      }
+    },
+    "event_study": {
+      "horizons": [
+        1,
+        2,
+        3,
+        5,
+        10,
+        20,
+        40
+      ],
+      "primary_horizon": 20
+    },
+    "export": {
+      "float_digits": 6
+    },
+    "features": {
+      "annualization_days": 252,
+      "atr_change_lag": 14,
+      "atr_method": "wilder",
+      "atr_period": 14,
+      "atr_rank_window": 50,
+      "bars_per_day": 105,
+      "hv_window": 50,
+      "local_extreme_window": 20,
+      "peak_window": 20,
+      "ret_horizons": [
+        1,
+        3,
+        6,
+        12
+      ],
+      "vol_ma_window": 20,
+      "vol_max_window": 20
+    },
+    "segments": {
+      "is": 0.6,
+      "oos": 0.2,
+      "val": 0.2
+    },
+    "statistics": {
+      "min_sample_size": 30,
+      "quantiles": [
+        0.05,
+        0.25,
+        0.5,
+        0.75,
+        0.95
+      ]
+    },
+    "validation": {
+      "max_examples": 20,
+      "max_gap_factor": 3.0,
+      "min_gap_minutes": 15,
+      "tz_improvement_threshold": 0.15,
+      "tz_match_threshold": 0.9
+    }
+  }
+}

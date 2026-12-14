@@ -1,0 +1,6 @@
+ticker,name,expected_timeframe,data_file_hint,notes
+SBER,Сбербанк,5m,"data/raw/SBER_5m.csv (или имя файла, содержащее тикер)",Данные должны быть загружены владельцем проекта вручную. RESEARCH ONLY.
+GAZP,Газпром,5m,data/raw/GAZP_5m.csv,
+LKOH,Лукойл,5m,data/raw/LKOH_5m.csv,
+VTBR,ВТБ,5m,data/raw/VTBR_5m.csv,
+ROSN,Роснефть,5m,data/raw/ROSN_5m.csv,

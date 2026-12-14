@@ -1,0 +1,249 @@
+"""Конвейер исследования: загрузка → валидация → признаки → события →
+event study → статистика. Используется всеми командами run_lab.py.
+
+Политика целостности данных при анализе (всё громко и попадает в отчёты):
+  * конфликтующие дубликаты (один timestamp — разные OHLCV) → тикер исключается
+    из анализа автоматически выбрать "правильную" строку невозможно;
+  * полные дубликаты строк → удаляются с указанием количества;
+  * строки с ошибками (NaT/NaN, нарушение OHLC, цена <= 0, объём < 0) →
+    удаляются с указанием количества (если analysis.drop_error_rows);
+  * исходные файлы при этом никогда не изменяются.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import numpy as np
+import pandas as pd
+
+import research
+from research import data_loader, data_validation, event_study, features, market_events
+from research.config import PROJECT_ROOT
+
+INTERVAL_LABELS = {1: "1m", 5: "5m", 10: "10m", 15: "15m", 30: "30m", 60: "1h",
+                   120: "2h", 240: "4h", 1440: "1d"}
+
+
+class PipelineError(RuntimeError):
+    pass
+
+
+def collect_input_hashes(raw_files: List[Path], project_root: Path) -> Dict[str, Any]:
+    files = {str(p.relative_to(project_root)): data_loader.sha256_file(p)
+             for p in sorted(raw_files)}
+    code_paths = sorted(list((project_root / "research").glob("*.py"))
+                        + [project_root / "run_lab.py"])
+    code = {str(p.relative_to(project_root)): data_loader.sha256_file(p)
+            for p in code_paths if p.exists()}
+    return {"files": files, "code": code,
+            "python": sys.version.split()[0],
+            "pandas": pd.__version__, "numpy": np.__version__,
+            "lab_version": research.__version__}
+
+
+def compute_experiment_id(input_hashes: Dict[str, Any], settings: Dict[str, Any]) -> str:
+    payload = json.dumps({"hashes": input_hashes, "settings": settings},
+                         sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
+
+
+def prepare_analysis_frame(ticker: str, df: pd.DataFrame, report: Dict[str, Any],
+                           policy: Dict[str, Any]) -> tuple[Optional[pd.DataFrame], List[str]]:
+    notes: List[str] = []
+    codes = {e["code"] for e in report["errors"]}
+    if "DUPLICATE_CONFLICT" in codes and policy.get("exclude_ticker_on_conflicting_duplicates", True):
+        notes.append(f"{ticker}: исключён из анализа — конфликтующие дубликаты "
+                     f"(timestamp с разными OHLCV); требуется ручная проверка данных")
+        return None, notes
+
+    work = df.copy()
+    exact = data_validation.check_duplicates(work)[0]
+    n_exact = int(exact.sum())
+    if n_exact and policy.get("drop_exact_duplicates", True):
+        work = work[~exact]
+        notes.append(f"{ticker}: удалено {n_exact} полных дубликатов строк (громко, "
+                     f"исходный файл не изменён)")
+    elif n_exact:
+        notes.append(f"{ticker}: {n_exact} полных дубликатов оставлены "
+                     f"(analysis.drop_exact_duplicates=false)")
+
+    if policy.get("drop_error_rows", True):
+        bad = work["timestamp"].isna().to_numpy()
+        for col in ("open", "high", "low", "close", "volume"):
+            bad |= work[col].isna().to_numpy()
+        bad |= data_validation.check_ohlc(work)
+        nonpos, neg_vol, _ = data_validation.check_nonpositive(work)
+        bad |= nonpos | neg_vol
+        n_bad = int(bad.sum())
+        if n_bad:
+            work = work[~bad]
+            notes.append(f"{ticker}: удалено {n_bad} строк с ошибками "
+                         f"(NaT/NaN, нарушение OHLC, цена<=0 или объём<0); "
+                         f"список проблем в отчёте качества")
+
+    work = work.sort_values("timestamp", kind="mergesort").reset_index(drop=True)
+    if len(work) < 3:
+        notes.append(f"{ticker}: исключён из анализа — после очистки осталось "
+                     f"{len(work)} строк")
+        return None, notes
+    return work, notes
+
+
+def _interval_label(minutes: Optional[float]) -> str:
+    if not minutes:
+        return "unknown"
+    if minutes in INTERVAL_LABELS:
+        return INTERVAL_LABELS[minutes]
+    if minutes < 60:
+        return f"{minutes:g}m"
+    hours = minutes / 60
+    return f"{hours:g}h" if hours == int(hours) else f"{minutes:g}m"
+
+
+def run_pipeline(settings: Dict[str, Any], instruments: List[Dict[str, Any]],
+                 config_dir: Path, project_root: Path = PROJECT_ROOT,
+                 stage: str = "full") -> Dict[str, Any]:
+    """stage='validate' — только загрузка и валидация; stage='full' — весь конвейер."""
+    raw_dir = Path(settings["data"]["raw_dir"])
+    if not raw_dir.is_absolute():
+        raw_dir = project_root / raw_dir
+    warnings: List[Dict[str, str]] = []
+    analysis_log: List[str] = []
+
+    raw_files = data_loader.discover_csv_files(raw_dir)
+    input_hashes = collect_input_hashes(raw_files, project_root)
+    experiment_id = compute_experiment_id(input_hashes, settings)
+
+    frames, load_log = data_loader.load_all_raw(raw_dir, instruments)
+    for entry in load_log:
+        if entry["level"] in ("warning", "error"):
+            warnings.append({"source": "data_loader", "message": f"{entry['file']}: {entry['message']}"})
+
+    if not raw_files:
+        warnings.append({"source": "data_loader",
+                         "message": "в data/raw нет CSV-файлов; положите данные вручную (см. README)"})
+    configured = {i["ticker"] for i in instruments}
+    missing = sorted(configured - set(frames))
+    if missing:
+        warnings.append({"source": "data_loader",
+                         "message": f"для тикеров нет данных: {', '.join(missing)}"})
+
+    quality_reports, quality_summary = data_validation.validate_all(frames, settings)
+    for ticker, rep in quality_reports.items():
+        for item in rep["errors"]:
+            warnings.append({"source": "validation", "message": f"{ticker}: [{item['code']}] {item['message']}"})
+        for item in rep["warnings"]:
+            warnings.append({"source": "validation", "message": f"{ticker}: [{item['code']}] {item['message']}"})
+
+    results: Dict[str, Any] = {
+        "status": "ok",
+        "experiment_id": experiment_id,
+        "input_hashes": input_hashes,
+        "settings": settings,
+        "instruments": instruments,
+        "load_log": load_log,
+        "quality_reports": quality_reports,
+        "quality_summary": quality_summary,
+        "analysis_log": analysis_log,
+        "warnings": warnings,
+        "stage": stage,
+    }
+
+    policy = settings["analysis"]
+    analysis_frames: Dict[str, pd.DataFrame] = {}
+    for ticker in sorted(frames):
+        report = quality_reports[ticker]
+        prepared, notes = prepare_analysis_frame(ticker, frames[ticker], report, policy)
+        analysis_log.extend(notes)
+        if prepared is not None:
+            analysis_frames[ticker] = prepared
+    for note in analysis_log:
+        warnings.append({"source": "analysis_policy", "message": note})
+    results["analysis_frames"] = analysis_frames
+
+    if not analysis_frames:
+        results["status"] = "no_analyzable_data"
+        return results
+    if stage == "validate":
+        return results
+
+    fcfg = dict(settings["features"])
+    needed_k = {int(settings["detectors"]["impulse"]["lookback"]),
+                int(settings["detectors"]["pullback"]["impulse_lookback"])}
+    extra = sorted(needed_k - set(int(x) for x in fcfg["ret_horizons"]))
+
+    feature_frames = {t: features.add_features(df, fcfg, extra_ret_horizons=extra)
+                      for t, df in sorted(analysis_frames.items())}
+    feature_frames = features.add_cross_sectional_relative_volatility(feature_frames)
+    results["feature_frames"] = feature_frames
+    results["features_summaries"] = {t: features.features_summary(f) for t, f in feature_frames.items()}
+
+    events_parts = [market_events.detect_events(f, t, settings["detectors"])
+                    for t, f in sorted(feature_frames.items())]
+    events = pd.concat([e for e in events_parts if len(e)], ignore_index=True) \
+        if any(len(e) for e in events_parts) else pd.DataFrame()
+    results["events"] = events
+
+    horizons = list(settings["event_study"]["horizons"])
+    outcome_parts = []
+    for ticker, f in sorted(feature_frames.items()):
+        ev = events[events["ticker"] == ticker] if len(events) else pd.DataFrame()
+        res = event_study.run_event_study(f, ev, horizons)
+        if len(res):
+            outcome_parts.append(res)
+    outcomes = pd.concat(outcome_parts, ignore_index=True) if outcome_parts else pd.DataFrame()
+
+    all_ts = pd.concat([f["timestamp"] for f in feature_frames.values()], ignore_index=True)
+    ts_start, ts_end = all_ts.min(), all_ts.max()
+    if len(outcomes):
+        outcomes = statistics_assign_segments(outcomes, ts_start, ts_end, settings["segments"])
+    results["outcomes"] = outcomes
+    results["period"] = {"start": str(ts_start), "end": str(ts_end)}
+    results["event_counts"] = event_study.event_counts(outcomes)
+
+    if len(outcomes) == 0:
+        warnings.append({"source": "event_study",
+                         "message": "события не найдены — проверьте данные и пороги детекторов"})
+
+    from research import statistics as stats_module
+    qs = settings["statistics"]
+    results["stats_horizon"] = stats_module.horizon_stats(outcomes, qs["quantiles"], qs["min_sample_size"])
+    results["stats_excursion"] = stats_module.excursion_stats(outcomes, qs["quantiles"], qs["min_sample_size"])
+    primary = int(settings["event_study"]["primary_horizon"])
+    results["primary_horizon"] = primary
+    results["instrument_comparison"] = stats_module.instrument_comparison(
+        results["stats_horizon"], results["stats_excursion"], primary)
+    results["segment_comparison"] = stats_module.segment_comparison(
+        results["stats_horizon"], results["stats_excursion"], primary)
+
+    if len(results["stats_excursion"]):
+        n_insufficient = int(results["stats_excursion"]["insufficient_sample"].sum())
+        if n_insufficient:
+            warnings.append({"source": "statistics",
+                             "message": f"{n_insufficient} групп(а) с недостаточной выборкой "
+                                        f"(n < {qs['min_sample_size']}) — выводы по ним недопустимы"})
+
+    data_summary = {}
+    for ticker, f in analysis_frames.items():
+        diffs = f["timestamp"].diff().dropna()
+        med = diffs.median() if len(diffs) else None
+        med_min = med.total_seconds() / 60 if med is not None and pd.notna(med) else None
+        data_summary[ticker] = {
+            "rows": int(len(f)), "first": str(f["timestamp"].iloc[0]),
+            "last": str(f["timestamp"].iloc[-1]),
+            "median_interval_minutes": round(med_min, 1) if med_min else None,
+            "timeframe": _interval_label(med_min),
+            "source_file": frames[ticker].attrs.get("source_file", ""),
+        }
+    results["data_summary"] = data_summary
+    return results
+
+
+def statistics_assign_segments(outcomes: pd.DataFrame, ts_start, ts_end,
+                               seg_cfg: Dict[str, float]) -> pd.DataFrame:
+    from research.statistics import assign_segments
+    return assign_segments(outcomes, ts_start, ts_end, seg_cfg)

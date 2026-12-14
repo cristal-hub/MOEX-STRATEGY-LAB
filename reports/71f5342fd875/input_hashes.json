@@ -1,0 +1,25 @@
+{
+  "code": {
+    "research/__init__.py": "fc400d01823d6d443359bbea3629786264bbb963ebc6d1f6a3f4209433efc538",
+    "research/config.py": "8b5ed39e4d63ce2814813d50b8c3965c0a390e5b02af71c9fab6817877024e73",
+    "research/data_loader.py": "0366738ff8870f872c2e785ab75c411b5b8d0ec6a3df11754f9995d795fb427e",
+    "research/data_validation.py": "3808cb971250c90d4a0acd3619ed6a62c1a1bc28df0b070b48a9eb309053ff29",
+    "research/event_study.py": "e5989cc22583ef33e8a290822be56721882cf61088ef2b00e9dd9b9d7fe94de2",
+    "research/features.py": "bc9c57414858f709f80a5219862b784e9b8f95ca0155cb8f03af6941e2854a53",
+    "research/glm_export.py": "50328665f323f77a18f8cc8ca566a6f312fd783a8ed439ba2bdf844dfbdf5c40",
+    "research/market_events.py": "ffee4fb494152c8c948f8f9b0adf2b664d141899a08340037b8a23a32a535dc2",
+    "research/pipeline.py": "c900afd879129e455e87bc939f56578ae28ba4365a4fe5379acc2953bbb68888",
+    "research/reporting.py": "b9e448db57fe51a794e78cab19a45815eb0e9497a7347b1ffe1f83f9ea8a2300",
+    "research/statistics.py": "9daaf340103798bf68a15ad811c4b40a9b615a2bff41e44280656a870b6a1740",
+    "run_lab.py": "9f7cb9dec2d473e825c8a778b08a99953eeda86d4a2514922c36f732d5446d41"
+  },
+  "files": {
+    "data/raw/GAZP_synthetic_demo_5m.csv": "4600abfb043c121f2d98788ee6ee83149517ad4158c3851b5622161ebdb8cd76",
+    "data/raw/LKOH_dirty_demo_5m.csv": "49576f241700c12f188d36a13c924ca2c9bacc9a60af6dc88725b8ca5e8056ae",
+    "data/raw/SBER_synthetic_demo_5m.csv": "49b803847985a26dec5244c08c58e9c9fdabc2d2893044d5ebfe71c10ae6b5b0"
+  },
+  "lab_version": "0.1.0",
+  "numpy": "2.1.3",
+  "pandas": "2.2.3",
+  "python": "3.12.16"
+}

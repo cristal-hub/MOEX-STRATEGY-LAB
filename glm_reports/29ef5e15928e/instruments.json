@@ -1,0 +1,37 @@
+[
+  {
+    "data_file_hint": "data/raw/SBER_5m.csv (или имя файла, содержащее тикер)",
+    "expected_timeframe": "5m",
+    "name": "Сбербанк",
+    "notes": "Данные должны быть загружены владельцем проекта вручную. RESEARCH ONLY.",
+    "ticker": "SBER"
+  },
+  {
+    "data_file_hint": "data/raw/GAZP_5m.csv",
+    "expected_timeframe": "5m",
+    "name": "Газпром",
+    "notes": "",
+    "ticker": "GAZP"
+  },
+  {
+    "data_file_hint": "data/raw/LKOH_5m.csv",
+    "expected_timeframe": "5m",
+    "name": "Лукойл",
+    "notes": "",
+    "ticker": "LKOH"
+  },
+  {
+    "data_file_hint": "data/raw/VTBR_5m.csv",
+    "expected_timeframe": "5m",
+    "name": "ВТБ",
+    "notes": "",
+    "ticker": "VTBR"
+  },
+  {
+    "data_file_hint": "data/raw/ROSN_5m.csv",
+    "expected_timeframe": "5m",
+    "name": "Роснефть",
+    "notes": "",
+    "ticker": "ROSN"
+  }
+]

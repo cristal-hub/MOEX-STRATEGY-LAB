@@ -1,0 +1,14 @@
+{
+  "note": "Пример: акцент на сжатии/расширении волатильности с более широким окном ранга и более строгим порогом относительного объёма. Не оптимизировано по прибыли — только фиксация конфигурации исследования.",
+  "overrides": {
+    "detectors": {
+      "volatility_squeeze": {"window": 100, "percentile": 0.15, "cooldown_bars": 10},
+      "volatility_expansion": {"window": 100, "percentile": 0.85, "cooldown_bars": 10},
+      "high_volume": {"window": 30, "mult": 3.0, "cooldown_bars": 10}
+    },
+    "event_study": {
+      "horizons": [1, 2, 3, 5, 10, 20, 40],
+      "primary_horizon": 20
+    }
+  }
+}
