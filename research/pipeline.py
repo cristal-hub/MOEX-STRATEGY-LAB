@@ -72,9 +72,11 @@ def prepare_analysis_frame(ticker: str, df: pd.DataFrame, report: Dict[str, Any]
                      f"(analysis.drop_exact_duplicates=false)")
 
     if policy.get("drop_error_rows", True):
-        bad = work["timestamp"].isna().to_numpy()
+        # Pandas may expose a read-only NumPy view here; request an owned,
+        # writable boolean array before combining masks in-place.
+        bad = work["timestamp"].isna().to_numpy(dtype=bool, copy=True)
         for col in ("open", "high", "low", "close", "volume"):
-            bad |= work[col].isna().to_numpy()
+            bad |= work[col].isna().to_numpy(dtype=bool, copy=False)
         bad |= data_validation.check_ohlc(work)
         nonpos, neg_vol, _ = data_validation.check_nonpositive(work)
         bad |= nonpos | neg_vol
