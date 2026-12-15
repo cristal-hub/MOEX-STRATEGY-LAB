@@ -204,12 +204,12 @@ Counting for the shipped example (2 instruments × 13 type/direction combos pres
 - Hypothesis rows: **468** in `stats_by_horizon` + **468** in `excursion_stats` (segments is/val/oos only), i.e. **936 group-level measurement rows**, plus 156 ALL-row re-expressions. Distinct (ticker, event_type, direction, segment) cells: 78; × 6 horizons = 468 per table family.
 - The user's staged dataset (5 instruments, 13 event types, ~2 months, 45,435 rows) will produce a larger grid — roughly **(5 instruments × ~16 type/direction combos × 3 segments + 5 × ~16 ALL) × 6 horizons ≈ 1,900+ rows per table family**, i.e. on the order of **2,000–4,000 simultaneous looks** at the same events (the two table families are not independent). NOT VERIFIED exactly; formula and shipped-report scale given above.
 
-**Risk assessment:** with thousands of groups, extreme values are guaranteed by chance. Specifically: among 1,000 independent 50/50 proportions with n = 60, one expects ~20 groups beyond ±2 SE purely by noise. MFE/MAE ratios > 1 on "four of five instruments" is weak evidence at typical n (median-ratio noise scales ≈ 1/√n per group) and is NOT a significance statement. Consequently, in this audit **no pattern is declared significant**; the candidate in §12 is treated as a hypothesis-generation observation only. No A/B/C/D classification is assigned (per task).
+**Risk assessment:** with thousands of groups, extreme values are guaranteed by chance. Specifically: under the normal approximation, a two-sided ±2 SE threshold has a tail probability of about 4.55 %. Among 1,000 independent 50/50 proportions with n = 60, that is approximately **45–46 groups** beyond ±2 SE purely by noise (not ~20). This is an expectation under the stated independence/null assumptions, not a prediction for the correlated hypothesis grid in this project. MFE/MAE ratios > 1 on "four of five instruments" is weak evidence at typical n (median-ratio noise scales ≈ 1/√n per group) and is NOT a significance statement. Consequently, in this audit **no pattern is declared significant**; the candidate in §12 is treated as a hypothesis-generation observation only. No A/B/C/D classification is assigned (per task).
 
 **Recommended correction strategy for Stage 2.2 (design only, not implemented):**
 
 1. **Wilson 95 % score intervals** for every proportion (pct_continuation, pct_positive) — cheap, honest about small n; report alongside each group instead of bare percentages. Limitation: still i.i.d.-based; intervals must be widened under clustering (or interpreted as lower bounds on uncertainty).
-2. **Block bootstrap by trading day** (resample whole days within instrument, recompute group statistics, 1,000–10,000 replicates) — directly addresses within-day event clustering and window overlap; gives CIs for medians and ratios too. Limitation: does not fix cross-instrument contemporaneity (use joint day-blocks across instruments if that matters); computationally heavier; needs enough distinct days (the staged dataset spans ~43 trading days — acceptable).
+2. **Moving-block or stationary-block bootstrap over consecutive trading days** — resample contiguous multi-day blocks, not isolated days, and recompute the event study/statistics for each replicate. Choose block length before inspecting the result, long enough to preserve the detector's clustering and the maximum 20-bar (100-minute) outcome-window dependence; report sensitivity to more than one defensible block length. For cross-instrument inference, sample the same calendar-day blocks jointly across all instruments so contemporaneous market shocks remain aligned. Handle artificial joins between sampled blocks explicitly (recompute features/events within each block and discard edge events/outcomes whose required lookback or forward window crosses a join, or use an equivalent validated boundary rule). The 1,000–10,000 figure is the number of bootstrap replicates, not the number of independent source blocks; ~43 trading days is a limited source sample and does not by itself guarantee reliable tail inference.
 3. **Multiple-testing control** across the family of tested groups: Benjamini–Hochberg FDR at 10 % over all (ticker, type, direction, horizon) OOS hypotheses, or a stricter Holm/Bonferroni gate for any claim destined for stage summaries. Limitation: BH controls false discoveries among *tested* hypotheses only; dependence between tests (overlapping windows) makes nominal FDR approximate — pair with the day-bootstrap.
 4. **Baseline comparison:** continuation share must be compared against the instrument's unconditional same-horizon continuation baseline (e.g. share of h-bar forward returns below zero among ALL bars, not just event bars) — a detector whose continuation ≈ baseline carries no information. This is the single most informative addition and costs almost nothing to compute.
 
@@ -240,9 +240,9 @@ Even on synthetic random-walk data the same *qualitative* pattern the user repor
 **Assessment of the user's reported OOS observations (50.7–61.4 % continuation; ratio > 1 on 4/5 instruments):**
 
 - Calculation correctness: the formulas producing these numbers are direction-aware and verified (Sections 3–6); segment assignment is chronological (Section 10). So IF the report shows those numbers, they are computed as designed. The numbers themselves: **NOT VERIFIED** (report absent from repository).
-- Independence: n is event count with heavy 2-bar clustering expected for this detector; the effective number of independent episodes is materially smaller than n. With ~40+ trading days and OOS = last 20 % ≈ 8–9 trading days, per-instrument OOS n is likely tens of events → Wilson intervals will be wide (e.g. 55 % ± ~15–20 pp), and day-block bootstrap CIs wider still.
+- Independence: n is event count with heavy 2-bar clustering expected for this detector; the effective number of independent episodes is materially smaller than n. With ~40+ trading days and OOS = last 20 % ≈ 8–9 trading days, per-instrument OOS n is likely tens of events → Wilson intervals will be wide (e.g. 55 % ± ~15–20 pp), and moving/stationary-block bootstrap CIs wider still.
 - Multiple testing: this event/direction is one cell among ≈ hundreds of OOS hypotheses; selecting it *after* seeing results inflates optimism (winner's curse). A 50–61 % range straddles 50 % — consistent with "no information" once dependence and selection are considered.
-- Noise/dependence/multiple-testing explanations: all three are sufficient to explain the observation; none can be excluded without the Stage 2.2 machinery (Wilson CIs, day bootstrap, baseline comparison, FDR control).
+- Noise/dependence/multiple-testing explanations: all three are sufficient to explain the observation; none can be excluded without the Stage 2.2 machinery (Wilson CIs, moving/stationary-block bootstrap, baseline comparison, FDR control).
 - Per task instruction, the detector was NOT tuned and no parameter was changed.
 
 ---
@@ -305,18 +305,18 @@ Nuances (not defects): N1 exact-zero forward returns counted in neither continua
 |---|---|---|
 | R1 | Forward windows crossing segment boundaries (mechanism confirmed; ≤1.4 % of events at h=20 on the shipped example) | Recompute on `d56379db37a0` once available; decide on a boundary buffer policy in Stage 2.2 |
 | R2 | `reports/d56379db37a0` absent from the repository; all user-report numbers (13 event types, 210 insufficient groups, OOS 50.7–61.4 %, ratio > 1 on 4/5) NOT VERIFIED | Add the report (or its CSVs) to the repo, or re-run `export-glm` on the staged dataset |
-| R3 | Event clustering/overlap (cooldown-only mitigation; no i.i.d. correction) | Day-block bootstrap + effective-sample-size diagnostics in Stage 2.2 |
+| R3 | Event clustering/overlap (cooldown-only mitigation; no i.i.d. correction) | Moving/stationary block bootstrap over consecutive trading days, plus effective-sample-size diagnostics; preserve synchronized day blocks across instruments when estimating cross-instrument effects. |
 | R4 | Multiple testing across ≈ thousands of group-level looks | FDR gate + Wilson CIs + unconditional baseline comparison in Stage 2.2 |
 | R5 | Timezone trust (naive-MSK assumption; validator warns but does not normalize) | Confirm staged dataset is naive MSK; keep tz warnings in review checklist |
 | R6 | Trading-calendar gaps (validator reports GAPS but does not model MOEX sessions) | Calendar-aware gap classification before interpreting GAPS as data loss |
 | R7 | User environment (Windows, Python/pandas versions) differs from the audit environment | Re-run `pytest` in the user workspace; record versions in `run_metadata` (already auto-captured) |
 | R8 | Cross-instrument contemporaneity (same-minute market shocks shared by events of different instruments) | Joint day-blocks or market-factor conditioning if cross-instrument claims are made |
 
-## 16. Files changed by this audit
+## 16. Files changed by the original audit execution
 
-**NO FILES CHANGED.**
+**The original audit execution changed no source, configuration, test, or data files.** Its isolated clone was clean before and after the test runs; tests were executed with cache writing disabled. All audit scripts and logs from that execution reside outside the repository: `/home/z/my-project/scripts/stage21_*.py`, `/home/z/my-project/stage21/`.
 
-(Verification: `git status --porcelain` in the audit clone is empty before and after all runs; tests were executed with cache writing disabled. All audit scripts and logs reside outside the repository: `/home/z/my-project/scripts/stage21_*.py`, `/home/z/my-project/stage21/`.)
+**Editorial correction after publication:** this Markdown audit document was subsequently updated to correct the multiple-testing approximation and make the Stage 2.2 bootstrap design dependence-aware. No Python source, configuration, tests, thresholds, strategy logic, or market data were changed by that correction.
 
 ---
 
@@ -324,11 +324,11 @@ Nuances (not defects): N1 exact-zero forward returns counted in neither continua
 
 **CONFIRMED PASS**
 - Metric formulas match their documented definitions (Section 3); every reported aggregate carries its true denominator.
-- Direction handling is explicit and correct for up/down (MFE/MAE swap, continuation branch), neutral handled as undefined-with-caveat (D2).
+- Direction handling is explicit and correct for up/down (MFE/MAE swap, continuation branch); neutral rows currently emit 0.0 for continuation/reversal instead of an N/A value (D2).
 - No look-ahead: truncation and perturbation checks pass (B1–B5); all constructions are past-only; no centered windows / backfilling / negative shifts.
 - IS/Val/OOS split is chronological, deterministic, shared across instruments, assigned by event timestamp, no shuffling.
 - Insufficient-sample logic: per-group, post-grouping, denominator-consistent, ALL-row flag recomputed from totals.
-- Test suite: 74/74 pass in a clean extraction; tree stays clean.
+- Test suite: 74/74 pass in the isolated audit clone; the original audit runs left its working tree clean.
 
 **CONFIRMED DEFECT**
 - D1 ALL-row medians/ratios are weighted averages of segment values (interpretation hazard in `instrument_comparison`).
@@ -348,7 +348,7 @@ Nuances (not defects): N1 exact-zero forward returns counted in neither continua
 
 1. Persist `outcomes.csv` (full-precision per-event table incl. segments and completeness flags) — resolves D3/D4 and makes every future audit independently reproducible.
 2. Wilson score intervals for all proportions; report them next to every percentage.
-3. Day-block bootstrap (whole days, per instrument; optionally joint across instruments) for CIs on percentages, medians and MFE/MAE ratios — the primary dependence-aware inference tool.
+3. Moving-block or stationary-block bootstrap over consecutive trading days for CIs on percentages, medians and MFE/MAE ratios. Pre-specify and sensitivity-test block length; preserve synchronized blocks across instruments for joint inference; handle artificial block joins and discard edge outcomes that cross them.
 4. Unconditional same-horizon baseline per instrument for continuation/positive shares; report detector minus baseline, not raw percentages.
 5. Benjamini–Hochberg FDR (10 %) across OOS hypotheses; treat ALL-row statistics per D1 (prefer pooled recomputation once D3 is fixed).
 6. Fix display semantics D1/D2 in code (one small, well-tested change each) — explicitly deferred to a later coding stage per this stage's READ-ONLY constraint.
