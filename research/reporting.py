@@ -208,6 +208,66 @@ def write_reports(results: Dict[str, Any], reports_dir: Path,
     return exp_dir
 
 
+def _segment_window_markdown(swr: Optional[Dict[str, Any]]) -> List[str]:
+    """Раздел отчёта: валидность окон результатов на границах IS/Val/OOS.
+
+    События размечаются сегментом по timestamp возникновения; окно горизонта,
+    пересёкшее границу сегмента события, признаётся невалидным ПО ГОРИЗОНТУ
+    (событие не удаляется — остаётся в outcomes.csv с причиной исключения).
+    """
+    if not swr:
+        return []
+    lines: List[str] = ["### 6.1 Валидность окон на границах IS/Validation/OOS", ""]
+    lines.append("Сегмент события — по timestamp возникновения (хронологически, "
+                 "без перемешивания). Окно горизонта обязано целиком лежать в "
+                 "сегменте события: пересёкшее границу is_end/val_end окно "
+                 "исключается из статистики этого сегмента и из pooled-строк "
+                 "segment=ALL (один результат не может попасть в два сегмента). "
+                 "Проверка выполняется отдельно для каждого горизонта; событие "
+                 "сохраняется в outcomes.csv с причиной исключения.")
+    lines.append("")
+    lines.append(f"- события на границах сегментов (есть хотя бы одно "
+                 f"пересекшее границу окно): **{swr.get('events_on_segment_boundaries', 0)}**")
+    rows = []
+    for h, rep in sorted((swr.get("per_horizon") or {}).items(),
+                         key=lambda kv: int(kv[0])):
+        rows.append({"horizon": int(h), **rep})
+    if rows:
+        df = pd.DataFrame(rows)
+        df = df.rename(columns={
+            "events_total": "событий", "valid_windows": "валидных окон",
+            "excluded_crossing_segment": "исключено: пересекает IS/Val/OOS",
+            "excluded_crossing_continuity": "исключено: пересекает continuity",
+            "excluded_partial_end": "исключено: конец выборки"})
+        parts_cols = ["horizon", "событий", "валидных окон",
+                      "исключено: пересекает IS/Val/OOS",
+                      "исключено: пересекает continuity", "исключено: конец выборки"]
+        lines.append(md_table(df[parts_cols], max_rows=20))
+        reason_rows = []
+        for h, rep in sorted((swr.get("per_horizon") or {}).items(),
+                             key=lambda kv: int(kv[0])):
+            for r, n in sorted((rep.get("reasons") or {}).items()):
+                reason_rows.append({"horizon": int(h), "причина": r, "окон": n})
+        if reason_rows:
+            lines.append("")
+            lines.append("Распределение причин исключения:")
+            lines.append("")
+            lines.append(md_table(pd.DataFrame(reason_rows), max_rows=30))
+        seg_rows = []
+        for seg, per_h in sorted((swr.get("valid_by_segment") or {}).items()):
+            row = {"segment": seg, "событий": (swr.get("events_by_segment") or {}).get(seg)}
+            for h, n in per_h.items():
+                row[f"valid_h{h}"] = n
+            seg_rows.append(row)
+        if seg_rows:
+            lines.append("")
+            lines.append("Оставшиеся валидные результаты по сегментам и горизонтам:")
+            lines.append("")
+            lines.append(md_table(pd.DataFrame(seg_rows), max_rows=10))
+    lines.append("")
+    return lines
+
+
 def _analysis_markdown(results: Dict[str, Any], command: str, note: str) -> str:
     parts: List[str] = []
     parts.append(f"# Отчёт исследования MOEX-STRATEGY-LAB")
@@ -285,6 +345,8 @@ def _analysis_markdown(results: Dict[str, Any], command: str, note: str) -> str:
     parts.append("## 6. Временные сегменты (IS / Validation / OOS)")
     parts.append("")
     parts.append(md_table(results.get("segment_comparison")))
+    parts.append("")
+    parts.extend(_segment_window_markdown(results.get("segment_window_report")))
     parts.append("")
     parts.append("## 7. Предупреждения")
     parts.append("")

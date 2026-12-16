@@ -25,20 +25,43 @@ import numpy as np
 import pandas as pd
 
 
+def segment_boundaries(ts_start, ts_end, seg_cfg: Dict[str, float]):
+    """Моменты границ IS/Val/OOS (хронологические, по времени).
+
+    Возвращает (is_end, val_end) или None, если период вырожден
+    (ts_end <= ts_start) — тогда все события считаются сегментом 'is',
+    как и раньше в assign_segments. Функция используется и для разметки
+    сегментов, и для проверки пересечения окон результатов
+    (research/event_study) — границы везде одни и те же.
+    """
+    ts_start, ts_end = pd.Timestamp(ts_start), pd.Timestamp(ts_end)
+    total = (ts_end - ts_start).total_seconds()
+    if total <= 0:
+        return None
+    is_end = ts_start + pd.Timedelta(seconds=total * seg_cfg["is"])
+    val_end = is_end + pd.Timedelta(seconds=total * seg_cfg["val"])
+    return is_end, val_end
+
+
 def assign_segments(outcomes: pd.DataFrame, ts_start, ts_end,
                     seg_cfg: Dict[str, float]) -> pd.DataFrame:
-    """Хронологическое разделение IS/Val/OOS по метке времени события."""
+    """Хронологическое разделение IS/Val/OOS по метке времени события.
+
+    Сегмент присваивается ТОЛЬКО по timestamp возникновения события (правила
+    1–3 ТЗ); окно результата при этом может уходить в следующий сегмент —
+    такие окна отдельно помечаются невалидными по горизонту в
+    research/event_study, разметка событий здесь не меняется.
+    """
     out = outcomes.copy()
     if len(out) == 0:
         out["segment"] = []
         return out
     ts = pd.to_datetime(out["timestamp"])
-    total = (pd.Timestamp(ts_end) - pd.Timestamp(ts_start)).total_seconds()
-    if total <= 0:
+    bounds = segment_boundaries(ts_start, ts_end, seg_cfg)
+    if bounds is None:
         out["segment"] = "is"
         return out
-    is_end = pd.Timestamp(ts_start) + pd.Timedelta(seconds=total * seg_cfg["is"])
-    val_end = is_end + pd.Timedelta(seconds=total * seg_cfg["val"])
+    is_end, val_end = bounds
 
     def label(t) -> str:
         if t < is_end:

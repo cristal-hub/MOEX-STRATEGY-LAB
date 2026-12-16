@@ -17,6 +17,25 @@
   * rolling-признаки при этом не сбрасываются на границах сегментов —
     история сохраняется в соответствии с исходной математикой признаков.
 
+Границы IS/Validation/OOS (segment_bounds=(is_end, val_end)):
+  * сегмент события определяется по timestamp возникновения (statistics.
+    assign_segments); окно горизонта дополнительно обязано целиком лежать
+    в ТОМ ЖЕ сегменте: если последний бар окна выходит за границу сегмента
+    события (is_end / val_end лежит строго между событием и концом окна),
+    результат этого горизонта признаётся невалидным: window_complete=False,
+    fwd_ret=NaN, флаг window_crosses_segment=True, причина в
+    exclusion_reason='crosses_segment_boundary'; при наложении причин
+    (continuity и граница сегмента одновременно) они объединяются:
+    'crosses_continuity+crosses_segment_boundary';
+  * проверка выполняется ОТДЕЛЬНО для каждого горизонта: у одного события
+    h=3 может быть валиден, а h=10 — нет; само событие не удаляется и
+    сохраняется в outcomes.csv со всеми признаками причин;
+  * один результат не может попасть в два сегмента: окно, пересёкшее
+    границу, исключено и из статистики сегмента события, и из pooled-строк
+    segment=ALL (иначе оно учитывалось бы дважды);
+  * без segment_bounds поведение прежнее (проверка только по данным и
+    continuity_id).
+
 Определения (см. также README, раздел 'Методики'):
   max_up_move   = max(high_{t+1..t+h}) / close_t - 1   (может быть < 0, если цена
                   ни разу не поднялась выше close_t — это информативно)
@@ -33,17 +52,21 @@
 """
 from __future__ import annotations
 
-from typing import Any, List
+from typing import Any, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
 
 
 def run_event_study(df: pd.DataFrame, events: pd.DataFrame,
-                    horizons: List[int]) -> pd.DataFrame:
+                    horizons: List[int],
+                    segment_bounds: Optional[Tuple[Any, Any]] = None) -> pd.DataFrame:
     """Для каждого события события тикера считает последующую динамику.
 
     df — отсортированный признаковый фрейм тикера; events — события этого тикера.
+    segment_bounds — (is_end, val_end) из statistics.segment_boundaries; при
+    заданных границах окна, пересекающие границу IS/Val/OOS сегмента события,
+    помечаются невалидными ПО ГОРИЗОНТУ (см. докстринг модуля).
     Возвращает события + колонки результатов с суффиксом '_h{horizon}'.
     """
     out_rows: List[Dict[str, Any]] = []
@@ -55,6 +78,7 @@ def run_event_study(df: pd.DataFrame, events: pd.DataFrame,
     atr_frac_all = df["atr_frac"].to_numpy(float) if "atr_frac" in df.columns \
         else np.full(len(df), np.nan)
     cid_all = df["continuity_id"].to_numpy() if "continuity_id" in df.columns else None
+    ts_all = df["timestamp"].to_numpy()
     n = len(df)
 
     for _, ev in events.iterrows():
@@ -62,6 +86,7 @@ def run_event_study(df: pd.DataFrame, events: pd.DataFrame,
         direction = ev["direction"]
         c0 = close[i]
         af = atr_frac_all[i] if i < n else np.nan
+        ev_ts = pd.Timestamp(ev["timestamp"])
         row: Dict[str, Any] = {k: ev[k] for k in
                                ("ticker", "timestamp", "bar_index", "event_type",
                                 "direction", "price") + tuple(ev.index[6:])}
@@ -101,6 +126,20 @@ def run_event_study(df: pd.DataFrame, events: pd.DataFrame,
                 crosses = bool((cid_all[i + 1:end + 1] != cid_all[i]).any())
                 if crosses:
                     fwd_ret = np.nan
+
+            # Граница IS/Val/OOS: последний бар окна обязан остаться в сегменте
+            # события (проверка по ВРЕМЕНИ, отдельно для каждого горизонта).
+            # is_end/val_end лежат строго между событием и концом окна → пересечение.
+            crosses_seg = False
+            if segment_bounds is not None and complete:
+                is_end, val_end = segment_bounds
+                end_ts = pd.Timestamp(ts_all[end])
+                crosses_seg = bool((ev_ts < is_end <= end_ts)
+                                   or (ev_ts < val_end <= end_ts))
+                if crosses_seg:
+                    fwd_ret = np.nan
+
+            invalid = crosses or crosses_seg
             if direction == "up":
                 mfe, mae, tt_mfe, tt_mae = max_up, max_dn, time_up, time_dn
             elif direction == "down":
@@ -112,7 +151,7 @@ def run_event_study(df: pd.DataFrame, events: pd.DataFrame,
             mae_atr = mae / af if np.isfinite(mae) and np.isfinite(af) and af > 0 else np.nan
 
             outcome_class = np.nan
-            if not crosses and np.isfinite(fwd_ret):
+            if not invalid and np.isfinite(fwd_ret):
                 if direction == "up":
                     outcome_class = ("continuation" if fwd_ret > 0
                                      else "reversal" if fwd_ret < 0 else "flat")
@@ -133,8 +172,25 @@ def run_event_study(df: pd.DataFrame, events: pd.DataFrame,
             row[f"max_drawdown_h{h}"] = max_drawdown
             row[f"max_continuation_h{h}"] = max_cont
             row[f"outcome_class_h{h}"] = outcome_class
-            row[f"window_complete_h{h}"] = bool(complete and last > i and not crosses)
+            row[f"window_complete_h{h}"] = bool(complete and last > i and not invalid)
             row[f"window_crosses_continuity_h{h}"] = bool(complete and crosses)
+            row[f"window_crosses_segment_h{h}"] = bool(complete and crosses_seg)
+            # границы outcome window: начало = первый бар будущего (t+1),
+            # конец = последний бар окна (t+h); NaN, если баров нет в данных.
+            row[f"window_start_ts_h{h}"] = pd.Timestamp(ts_all[i + 1]) if i + 1 <= n - 1 else np.nan
+            row[f"window_end_ts_h{h}"] = pd.Timestamp(ts_all[end]) if complete else np.nan
+            # причина исключения (для валидного окна — пусто); при наложении
+            # причин строки объединяются в детерминированном порядке
+            # ("crosses_continuity+crosses_segment_boundary")
+            if not complete:
+                row[f"exclusion_reason_h{h}"] = "partial_end_of_data"
+            else:
+                causes = []
+                if crosses:
+                    causes.append("crosses_continuity")
+                if crosses_seg:
+                    causes.append("crosses_segment_boundary")
+                row[f"exclusion_reason_h{h}"] = "+".join(causes) if causes else np.nan
         out_rows.append(row)
 
     return pd.DataFrame(out_rows)

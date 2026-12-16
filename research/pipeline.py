@@ -227,21 +227,28 @@ def run_pipeline(settings: Dict[str, Any], instruments: List[Dict[str, Any]],
     results["events"] = events
 
     horizons = list(settings["event_study"]["horizons"])
+    # Период данных и хронологические границы IS/Val/OOS считаются ДО event
+    # study: те же границы использует statistics.assign_segments, поэтому
+    # разметка событий и проверка окон согласованы.
+    all_ts = pd.concat([f["timestamp"] for f in feature_frames.values()], ignore_index=True)
+    ts_start, ts_end = all_ts.min(), all_ts.max()
+    from research.statistics import segment_boundaries
+    seg_bounds = segment_boundaries(ts_start, ts_end, settings["segments"])
+
     outcome_parts = []
     for ticker, f in sorted(feature_frames.items()):
         ev = events[events["ticker"] == ticker] if len(events) else pd.DataFrame()
-        res = event_study.run_event_study(f, ev, horizons)
+        res = event_study.run_event_study(f, ev, horizons, segment_bounds=seg_bounds)
         if len(res):
             outcome_parts.append(res)
     outcomes = pd.concat(outcome_parts, ignore_index=True) if outcome_parts else pd.DataFrame()
 
-    all_ts = pd.concat([f["timestamp"] for f in feature_frames.values()], ignore_index=True)
-    ts_start, ts_end = all_ts.min(), all_ts.max()
     if len(outcomes):
         outcomes = statistics_assign_segments(outcomes, ts_start, ts_end, settings["segments"])
     results["outcomes"] = outcomes
     results["period"] = {"start": str(ts_start), "end": str(ts_end)}
     results["event_counts"] = event_study.event_counts(outcomes)
+    results["segment_window_report"] = segment_window_report(outcomes, horizons)
 
     if len(outcomes) == 0:
         warnings.append({"source": "event_study",
@@ -288,3 +295,44 @@ def statistics_assign_segments(outcomes: pd.DataFrame, ts_start, ts_end,
                                seg_cfg: Dict[str, float]) -> pd.DataFrame:
     from research.statistics import assign_segments
     return assign_segments(outcomes, ts_start, ts_end, seg_cfg)
+
+
+def segment_window_report(outcomes: pd.DataFrame, horizons: List[int]) -> Dict[str, Any]:
+    """Отчёт о валидности окон результатов на границах IS/Val/OOS.
+
+    Показывает: события на границах сегментов; исключённые окна по каждому
+    горизонту с распределением причин; оставшиеся валидные результаты по
+    каждому сегменту и горизонту. Событие при невалидном окне НЕ удаляется —
+    оно остаётся в outcomes.csv с причиной (exclusion_reason_h*).
+    """
+    rep: Dict[str, Any] = {"per_horizon": {}, "events_on_segment_boundaries": 0,
+                           "valid_by_segment": {}, "events_by_segment": {}}
+    if len(outcomes) == 0:
+        return rep
+    cross_cols = [f"window_crosses_segment_h{h}" for h in horizons
+                  if f"window_crosses_segment_h{h}" in outcomes.columns]
+    if cross_cols:
+        rep["events_on_segment_boundaries"] = int(
+            outcomes[cross_cols].astype(bool).any(axis=1).sum())
+    for h in horizons:
+        cs_col, cc_col = f"window_crosses_segment_h{h}", f"window_crosses_continuity_h{h}"
+        reason_col, wc_col = f"exclusion_reason_h{h}", f"window_complete_h{h}"
+        reason = outcomes[reason_col].astype("object")
+        rep["per_horizon"][str(h)] = {
+            "events_total": int(len(outcomes)),
+            "valid_windows": int(outcomes[wc_col].astype(bool).sum()),
+            "excluded_crossing_segment": int(outcomes[cs_col].astype(bool).sum())
+            if cs_col in outcomes.columns else 0,
+            "excluded_crossing_continuity": int(outcomes[cc_col].astype(bool).sum())
+            if cc_col in outcomes.columns else 0,
+            "excluded_partial_end": int((reason == "partial_end_of_data").sum()),
+            "reasons": {str(k): int(v) for k, v in
+                        reason.dropna().value_counts().items()},
+        }
+    if "segment" in outcomes.columns:
+        for seg, g in outcomes.groupby("segment", sort=True):
+            rep["valid_by_segment"][str(seg)] = {
+                str(h): int(g[f"window_complete_h{h}"].astype(bool).sum())
+                for h in horizons}
+            rep["events_by_segment"][str(seg)] = int(len(g))
+    return rep
