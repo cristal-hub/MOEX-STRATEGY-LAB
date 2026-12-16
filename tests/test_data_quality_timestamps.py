@@ -76,15 +76,35 @@ def test_regression_no_null_timestamps_in_json_and_md():
 
 # ТЗ 7: периоды исходных и отфильтрованных данных разделены в json и md
 def test_raw_and_filtered_periods_are_separate(tmp_path):
+    # Создаём входные CSV отдельно от запуска pipeline, чтобы снять SHA256
+    # ДО анализа и действительно проверить, что pipeline их не меняет.
+    import sys
     from test_segment_boundaries import _mini_pipeline
+    from research.config import load_instruments, load_research_settings
+    from research.pipeline import run_pipeline
+
     raw_dir = tmp_path / "data" / "raw"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    days = pd.bdate_range("2025-06-02", periods=10)
+    sys.path.insert(0, str(PROJECT_ROOT / "tools"))
+    import generate_synthetic_data as gen
+    for k, (ticker, price) in enumerate(gen.DEFAULT_TICKERS[:2]):
+        gen.generate_ticker(ticker, price, days, seed=42 + k).to_csv(
+            raw_dir / f"{ticker}_synthetic_demo_5m.csv",
+            index=False, lineterminator="\\n")
+
     csvs = sorted(raw_dir.glob("*.csv"))
+    assert csvs, "тестовые входные CSV должны быть созданы до запуска pipeline"
     hashes_before = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in csvs}
 
-    res = _mini_pipeline(tmp_path)
-    # исходные CSV не изменены
-    for p in csvs:
-        assert hashlib.sha256(p.read_bytes()).hexdigest() == hashes_before[p.name]
+    settings = load_research_settings(PROJECT_ROOT / "config")
+    instruments = load_instruments(PROJECT_ROOT / "config")
+    res = run_pipeline(settings, instruments, PROJECT_ROOT / "config",
+                       project_root=tmp_path, stage="full")
+
+    # Исходные CSV не изменены pipeline.
+    hashes_after = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in csvs}
+    assert hashes_after == hashes_before
 
     for ticker, rep in res["quality_reports"].items():
         st = rep["stats"]
