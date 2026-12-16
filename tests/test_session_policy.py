@@ -159,14 +159,16 @@ def test_overnight_is_planned_break_not_real_gap():
 def test_naive_localized_to_moscow_by_explicit_policy():
     ts = pd.Series(pd.to_datetime(["2026-11-05 10:00:00", "2026-11-05 12:00:00"]))
     out = session_policy.normalize_timestamps(ts, _tf())
-    assert str(out.dtype) == "datetime64[ns, Europe/Moscow]"
+    assert isinstance(out.dtype, pd.DatetimeTZDtype)
+    assert str(out.dtype.tz) == "Europe/Moscow"
     assert out.dt.hour.tolist() == [10, 12]  # wall time не сдвинулся
 
 
 def test_aware_utc_converted_to_moscow():
     ts = pd.Series(pd.to_datetime(["2026-11-05 07:00:00+00:00"]))
     out = session_policy.normalize_timestamps(ts, _tf())
-    assert str(out.dtype) == "datetime64[ns, Europe/Moscow]"
+    assert isinstance(out.dtype, pd.DatetimeTZDtype)
+    assert str(out.dtype.tz) == "Europe/Moscow"
     assert out.dt.hour.tolist() == [10]  # 07:00 UTC = 10:00 MSK
 
 
@@ -195,10 +197,12 @@ def test_loader_normalizes_naive_and_aware_files_to_moscow(tmp_path):
         "timestamp,open,high,low,close,volume\n"
         "2026-11-05 07:00:00+00:00,2,2,2,2,20\n", encoding="utf-8")
     frames, _ = data_loader.load_all_raw(tmp_path, INSTR, tz_policy=_tf())
-    assert str(frames["TEST"]["timestamp"].dtype) == "datetime64[ns, Europe/Moscow]"
+    assert isinstance(frames["TEST"]["timestamp"].dtype, pd.DatetimeTZDtype)
+    assert str(frames["TEST"]["timestamp"].dtype.tz) == "Europe/Moscow"
     assert frames["TEST"]["timestamp"].iloc[0] == pd.Timestamp("2026-11-05 10:00:00+03:00")
     # aware-файл конвертирован: 07:00 UTC -> 10:00 MSK
-    assert str(frames["OTHER"]["timestamp"].dtype) == "datetime64[ns, Europe/Moscow]"
+    assert isinstance(frames["OTHER"]["timestamp"].dtype, pd.DatetimeTZDtype)
+    assert str(frames["OTHER"]["timestamp"].dtype.tz) == "Europe/Moscow"
     assert frames["OTHER"]["timestamp"].iloc[0] == pd.Timestamp("2026-11-05 10:00:00+03:00")
 
 
