@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 
@@ -21,6 +21,9 @@ from research import session_policy
 REQUIRED_COLUMNS = ["timestamp", "ticker", "open", "high", "low", "close", "volume"]
 OPTIONAL_COLUMNS = ["instrument_id", "timeframe", "trading_session"]
 NUMERIC_COLUMNS = ["open", "high", "low", "close", "volume"]
+# Допустимое имя временной колонки, кроме 'timestamp' (MOEX-выгрузки
+# используют 'time'); нормализуется к внутреннему полю 'timestamp'.
+TIME_COLUMN_ALIASES = ["time"]
 
 
 class DataLoadError(Exception):
@@ -76,6 +79,17 @@ def load_csv(path: Path, known_tickers: List[str],
         raise DataLoadError(f"{path.name}: файл не разбирается как CSV: {exc}") from exc
     raw.columns = [str(c).strip().lower() for c in raw.columns]
 
+    # MOEX-выгрузки называют временную колонку 'time': нормализуем её к
+    # внутреннему полю 'timestamp' (проверка обязательных колонок — после
+    # нормализации; при наличии обеих колонок 'timestamp' имеет приоритет).
+    time_column_renamed = False
+    if "timestamp" not in raw.columns:
+        for alias in TIME_COLUMN_ALIASES:
+            if alias in raw.columns:
+                raw = raw.rename(columns={alias: "timestamp"})
+                time_column_renamed = True
+                break
+
     # 'ticker' может отсутствовать в файле, если тикер берётся из имени файла
     missing = [c for c in REQUIRED_COLUMNS if c != "ticker" and c not in raw.columns]
     if missing:
@@ -85,6 +99,10 @@ def load_csv(path: Path, known_tickers: List[str],
         "file": path.name,
         "rows": int(len(raw)),
         "columns_found": list(raw.columns),
+        "time_column_renamed": time_column_renamed,
+        "extra_columns": [c for c in raw.columns
+                          if c not in REQUIRED_COLUMNS
+                          and c not in OPTIONAL_COLUMNS and c != "ticker"],
         "ticker_source": None,
         "unparsable_timestamps": 0,
         "tz_aware_timestamps": 0,
@@ -154,12 +172,29 @@ def load_csv(path: Path, known_tickers: List[str],
     return out, info
 
 
+def _is_demo_file(stem: str) -> bool:
+    """Демо-файл распознаётся по маркеру 'demo' в имени (GAZP_synthetic_demo_5m)."""
+    return "demo" in Path(stem).name.lower()
+
+
 def load_all_raw(raw_dir: Path, instruments: List[Dict[str, Any]],
                  tz_policy: Optional[Dict[str, Any]] = None):
     """Загружает все CSV из data/raw. Возвращает (frames, logs).
 
-    frames: {ticker: DataFrame в исходном порядке строк}
-    logs:   список записей о загрузке (файл, тикер, проблемы, решения).
+    Выбор файла для тикера (Stage 2):
+      * реальный файл (без маркера 'demo' в имени, например TICKER_5m.csv)
+        имеет приоритет над демо-файлом того же тикера;
+      * если реальный файл существует, но не загружается (ошибка формата),
+        демо-файл НЕ подставляется тихо: тикер не загружается вовсе, а ошибка
+        громко уходит в load_log и отчёт (тихая подмена реальных данных
+        демонстрационными исключена);
+      * если для тикера есть только демо-файл, он используется по обычным
+        правилам с явной пометкой происхождения (data_origin='demo').
+
+    frames: {ticker: DataFrame в исходном порядке строк}; у каждого фрейма
+    attrs['source_file'] (имя выбранного файла) и attrs['data_origin']
+    ('real' | 'demo') — происхождение видно в отчётах.
+    logs: список записей о загрузке (файл, тикер, проблемы, решения).
     tz_policy — явная политика обработки временных зон (см. load_csv); None
     означает прежнее поведение без преобразования зон.
     """
@@ -173,12 +208,22 @@ def load_all_raw(raw_dir: Path, instruments: List[Dict[str, Any]],
                      "message": f"В {raw_dir} не найдено ни одного CSV-файла"})
         return frames, logs
 
+    # Кандидаты на тикер по каждому загруженному файлу (в порядке discovery).
+    candidates: Dict[str, List[Dict[str, Any]]] = {}
+    # Реальные файлы, которые не удалось загрузить: {ticker: [(файл, ошибка)]}.
+    real_failed: Dict[str, List[Tuple[str, str]]] = {}
+
     for path in files:
+        is_demo = _is_demo_file(path.stem)
         try:
             df, info = load_csv(path, known, tz_policy=tz_policy)
         except DataLoadError as exc:
             logs.append({"level": "error", "file": path.name, "ticker": None,
                          "message": str(exc)})
+            if not is_demo:
+                guess = _map_ticker_from_filename(path.stem, known)
+                if guess:
+                    real_failed.setdefault(guess, []).append((path.name, str(exc)))
             continue
 
         # Тикеры, отсутствующие в конфигурации, не анализируются (громко).
@@ -189,21 +234,66 @@ def load_all_raw(raw_dir: Path, instruments: List[Dict[str, Any]],
                          "message": f"тики {', '.join(unknown)} отсутствуют в instruments.json — пропущены"})
 
         for ticker, sub in df.groupby("ticker", sort=True):
-            if ticker in frames:
-                logs.append({"level": "warning", "file": path.name, "ticker": ticker,
-                             "message": f"данные {ticker} уже загружены из другого файла; "
-                                        f"файл {path.name} для этого тикера проигнорирован"})
-                continue
-            sub = sub.copy()
-            sub.attrs["source_file"] = path.name
-            frames[ticker] = sub.reset_index(drop=True)
-            tz_note = f"; зона: {info['tz_normalized']}" if info.get("tz_normalized") else ""
-            logs.append({"level": "info", "file": path.name, "ticker": ticker,
-                         "message": f"загружено {len(sub)} строк (источник тикера: "
-                                    f"{info['ticker_source']}){tz_note}"})
+            candidates.setdefault(ticker, []).append({
+                "file": path.name, "is_demo": is_demo, "sub": sub, "info": info})
 
         if info["unparsable_timestamps"] or info["unparsable_numeric"]:
             logs.append({"level": "warning", "file": path.name, "ticker": None,
                          "message": f"проблемы парсинга: NaT={info['unparsable_timestamps']}, "
                                     f"не-числа={info['unparsable_numeric']}"})
+
+    for ticker in sorted(candidates):
+        cands = candidates[ticker]
+        reals = [c for c in cands if not c["is_demo"]]
+        demos = [c for c in cands if c["is_demo"]]
+        if not reals and ticker in real_failed:
+            # Реальный файл есть, но не загрузился: демо не подменяет его —
+            # тикер остаётся незагруженным, ошибка добавляется ниже (громко).
+            continue
+        pool, origin, origin_label = ((reals, "real", "реальный CSV") if reals
+                                      else (demos, "demo", "ДЕМО-данные"))
+        chosen = pool[0]
+        for extra in pool[1:]:
+            logs.append({"level": "warning", "file": extra["file"], "ticker": ticker,
+                         "message": f"данные {ticker} уже загружены из "
+                                    f"{chosen['file']}; файл {extra['file']} "
+                                    f"для этого тикера проигнорирован"})
+        if reals:
+            for d in demos:
+                logs.append({"level": "info", "file": d["file"], "ticker": ticker,
+                             "message": f"демо-файл {d['file']} для тикера {ticker} "
+                                        f"проигнорирован: используется реальный файл "
+                                        f"{chosen['file']} (приоритет реальных данных)"})
+        sub = chosen["sub"].copy()
+        sub.attrs["source_file"] = chosen["file"]
+        sub.attrs["data_origin"] = origin
+        frames[ticker] = sub.reset_index(drop=True)
+        info = chosen["info"]
+        notes = [f"источник данных: {origin_label}",
+                 f"источник тикера: {info['ticker_source']}"]
+        if info.get("time_column_renamed"):
+            notes.append("колонка 'time' нормализована в 'timestamp'")
+        tz_note = info.get("tz_normalized")
+        if tz_note:
+            notes.append(f"зона: {tz_note}")
+        if info.get("extra_columns"):
+            notes.append("лишние колонки (игнорируются): "
+                         + ", ".join(info["extra_columns"]))
+        logs.append({"level": "info", "file": chosen["file"], "ticker": ticker,
+                     "message": f"загружено {len(sub)} строк из {chosen['file']} "
+                                f"({'; '.join(notes)})"})
+
+    # Реальные файлы существуют, но не загружаются: громкая ошибка, демо-файл
+    # не используется — тикер исключается из прогона явно, а не молча.
+    for ticker, failures in sorted(real_failed.items()):
+        if ticker in frames:
+            continue
+        demo_files = [c["file"] for c in candidates.get(ticker, []) if c["is_demo"]]
+        demo_note = (f"; демо-файл(ы) {', '.join(demo_files)} НЕ используются — "
+                     f"тихая подмена реальных данных исключена") if demo_files else ""
+        logs.append({
+            "level": "error", "file": failures[0][0], "ticker": ticker,
+            "message": f"реальный файл(ы) {', '.join(f for f, _ in failures)} для "
+                       f"тикера {ticker} не загружены{demo_note}; тикер исключён "
+                       f"из текущего прогона (приоритет реальных данных)"})
     return frames, logs

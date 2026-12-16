@@ -299,6 +299,7 @@ def run_pipeline(settings: Dict[str, Any], instruments: List[Dict[str, Any]],
             "median_interval_minutes": round(med_min, 1) if med_min else None,
             "timeframe": _interval_label(med_min),
             "source_file": frames[ticker].attrs.get("source_file", ""),
+            "data_origin": frames[ticker].attrs.get("data_origin", ""),
         }
         if per_ticker := session_filter_report.get("tickers", {}).get(ticker):
             data_summary[ticker]["segments_count"] = per_ticker["segments_count"]
