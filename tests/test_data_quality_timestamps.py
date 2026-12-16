@@ -90,7 +90,7 @@ def test_raw_and_filtered_periods_are_separate(tmp_path):
     for k, (ticker, price) in enumerate(gen.DEFAULT_TICKERS[:2]):
         gen.generate_ticker(ticker, price, days, seed=42 + k).to_csv(
             raw_dir / f"{ticker}_synthetic_demo_5m.csv",
-            index=False, lineterminator="\\n")
+            index=False, lineterminator="\n")
 
     csvs = sorted(raw_dir.glob("*.csv"))
     assert csvs, "тестовые входные CSV должны быть созданы до запуска pipeline"
