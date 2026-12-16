@@ -8,6 +8,15 @@
     статистические распределения как "полноценное";
   * MFE/MAE измеряются от цены закрытия бара события (event close).
 
+Непрерывность (research/session_policy):
+  * если у тикера есть колонка continuity_id, окно горизонта валидно только
+    ВНУТРИ одного непрерывного сегмента: окно, пересекающее границу сегмента
+    (ночь, граница основной/вечерняя сессия, реальный пропуск данных),
+    помечается window_complete=False и исключается из распределений;
+    отдельно ставится флаг window_crosses_continuity=True (причина исключения);
+  * rolling-признаки при этом не сбрасываются на границах сегментов —
+    история сохраняется в соответствии с исходной математикой признаков.
+
 Определения (см. также README, раздел 'Методики'):
   max_up_move   = max(high_{t+1..t+h}) / close_t - 1   (может быть < 0, если цена
                   ни разу не поднялась выше close_t — это информативно)
@@ -18,6 +27,9 @@
                   max_up_move/max_down_move для обеих сторон)
   max_drawdown  = min(low_{t+1..t+h}) / close_t - 1    (просадка ниже цены события)
   max_continuation = максимальное продолжение по CLOSE в направлении события
+  outcome_class_h = 'continuation' / 'reversal' / 'flat' (fwd_ret == 0) — только
+                  для полных окон направления up/down; NaN для neutral и
+                  неполных окон (отсутствие наблюдения ≠ нулевое значение)
 """
 from __future__ import annotations
 
@@ -42,6 +54,7 @@ def run_event_study(df: pd.DataFrame, events: pd.DataFrame,
     close = df["close"].to_numpy(float)
     atr_frac_all = df["atr_frac"].to_numpy(float) if "atr_frac" in df.columns \
         else np.full(len(df), np.nan)
+    cid_all = df["continuity_id"].to_numpy() if "continuity_id" in df.columns else None
     n = len(df)
 
     for _, ev in events.iterrows():
@@ -81,6 +94,13 @@ def run_event_study(df: pd.DataFrame, events: pd.DataFrame,
             max_up = fut_high_max / c0 - 1.0 if np.isfinite(fut_high_max) else np.nan
             max_dn = 1.0 - fut_low_min / c0 if np.isfinite(fut_low_min) else np.nan
 
+            # Окно не должно пересекать границу непрерывного сегмента:
+            # все бары t+1..t+h обязаны иметь тот же continuity_id, что и событие.
+            crosses = False
+            if cid_all is not None and complete:
+                crosses = bool((cid_all[i + 1:end + 1] != cid_all[i]).any())
+                if crosses:
+                    fwd_ret = np.nan
             if direction == "up":
                 mfe, mae, tt_mfe, tt_mae = max_up, max_dn, time_up, time_dn
             elif direction == "down":
@@ -90,6 +110,16 @@ def run_event_study(df: pd.DataFrame, events: pd.DataFrame,
 
             mfe_atr = mfe / af if np.isfinite(mfe) and np.isfinite(af) and af > 0 else np.nan
             mae_atr = mae / af if np.isfinite(mae) and np.isfinite(af) and af > 0 else np.nan
+
+            outcome_class = np.nan
+            if not crosses and np.isfinite(fwd_ret):
+                if direction == "up":
+                    outcome_class = ("continuation" if fwd_ret > 0
+                                     else "reversal" if fwd_ret < 0 else "flat")
+                elif direction == "down":
+                    outcome_class = ("continuation" if fwd_ret < 0
+                                     else "reversal" if fwd_ret > 0 else "flat")
+                # neutral: остаётся NaN — направление продолжения не определено
 
             row[f"max_up_move_h{h}"] = max_up
             row[f"max_down_move_h{h}"] = max_dn
@@ -102,7 +132,9 @@ def run_event_study(df: pd.DataFrame, events: pd.DataFrame,
             row[f"time_to_mae_h{h}"] = float(tt_mae) if tt_mae == tt_mae else np.nan
             row[f"max_drawdown_h{h}"] = max_drawdown
             row[f"max_continuation_h{h}"] = max_cont
-            row[f"window_complete_h{h}"] = bool(complete and last > i)
+            row[f"outcome_class_h{h}"] = outcome_class
+            row[f"window_complete_h{h}"] = bool(complete and last > i and not crosses)
+            row[f"window_crosses_continuity_h{h}"] = bool(complete and crosses)
         out_rows.append(row)
 
     return pd.DataFrame(out_rows)

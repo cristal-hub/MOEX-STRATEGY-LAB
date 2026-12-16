@@ -9,7 +9,13 @@
     таблица, где каждый инструмент это отдельная строка;
   * сегменты IS/Val/OOS назначаются хронологически по метке времени события
     (никакого перемешивания); 'ALL' — объединение всех сегментов по одному
-    тикеру, помечен явно.
+    тикеру, помечен явно;
+  * D1: строки segment='ALL' считаются ПО ОБЪЕДИНЁННЫМ исходным наблюдениям
+    (pooled), а не как взвешенные агрегаты статистик отдельных сегментов —
+    медиана объединённой выборки не равна взвешенному среднему медиан;
+  * D2: для событий direction='neutral' продолжение/разворот не определены —
+    выводится NaN/пусто, а не 0.0 (отсутствие наблюдения не равно нулевому
+    значению).
 """
 from __future__ import annotations
 
@@ -45,44 +51,42 @@ def assign_segments(outcomes: pd.DataFrame, ts_start, ts_end,
     return out
 
 
-def _append_all_segments(stats: pd.DataFrame, min_sample: int) -> pd.DataFrame:
-    """Добавляет строки segment='ALL' (объединение сегментов одного тикера).
-    Счётчики суммируются как целые; insufficient_sample пересчитывается по
-    суммарной выборке, а не усредняется."""
-    if len(stats) == 0:
-        return stats
-    key = ["ticker", "event_type", "direction"] + \
-        [c for c in ("horizon",) if c in stats.columns]
-    value_cols = [c for c in stats.columns if c not in key + ["segment"]]
-    weight_col = next((c for c in ("n", "n_complete", "n_events")
-                       if c in stats.columns), None)
-    count_cols = {"n", "n_events", "n_complete", "n_partial_excluded"}
-    insuf_base = "n_complete" if "n_complete" in stats.columns else weight_col
-    all_rows = []
-    for keys, g in stats.groupby(key, sort=True):
-        row = dict(zip(key, keys if len(key) > 1 else (keys[0],)))
-        row["segment"] = "ALL"
-        for c in value_cols:
-            if c in count_cols:
-                row[c] = int(g[c].sum())
-            elif c == "insufficient_sample":
-                base = g[insuf_base].sum() if insuf_base else 0
-                row[c] = bool(int(base) < min_sample)
-            elif weight_col is None:
-                row[c] = float(g[c].mean(skipna=True)) if g[c].notna().any() else np.nan
-            else:
-                # агрегация по сегментам взвешенно по размеру выборки
-                w = g[weight_col].to_numpy(float)
-                vals = g[c].to_numpy(float)
-                ok = np.isfinite(vals) & (w > 0)
-                row[c] = float(np.average(vals[ok], weights=w[ok])) if ok.any() else np.nan
-        all_rows.append(row)
-    return pd.concat([stats, pd.DataFrame(all_rows)], ignore_index=True)
+def _horizon_row(keys: Dict[str, Any], v: np.ndarray, quantiles: List[float],
+                 min_sample: int) -> Dict[str, Any]:
+    """Статистики одной группы по объединённым наблюдениям v (D1/D2)."""
+    n = len(v)
+    row = dict(keys)
+    row["n"] = n
+    row["mean"] = float(np.mean(v))
+    row["median"] = float(np.median(v))
+    row["std"] = float(np.std(v, ddof=1)) if n > 1 else np.nan
+    for q in quantiles:
+        row[f"q{int(round(q * 100))}"] = float(np.quantile(v, q))
+    row["pct_positive"] = float(np.mean(v > 0))
+    row["pct_negative"] = float(np.mean(v < 0))
+    direction = keys.get("direction")
+    if direction == "up":
+        cont, rev = v > 0, v < 0
+    elif direction == "down":
+        cont, rev = v < 0, v > 0
+    else:
+        # D2: нейтральное событие не имеет направления продолжения/разворота;
+        # выводим NaN ('не определено'), а не 0.0.
+        cont = rev = None
+    row["pct_continuation"] = float(np.mean(cont)) if cont is not None else np.nan
+    row["pct_reversal"] = float(np.mean(rev)) if rev is not None else np.nan
+    row["insufficient_sample"] = bool(n < min_sample)
+    return row
 
 
 def horizon_stats(outcomes: pd.DataFrame, quantiles: List[float],
                   min_sample: int) -> pd.DataFrame:
-    """Статистика форвард-доходностей по (ticker, event_type, direction, segment, horizon)."""
+    """Статистика форвард-доходностей по (ticker, event_type, direction, segment, horizon).
+
+    Строки segment='ALL' считаются по объединённым наблюдениям всех сегментов
+    ОДНОГО тикера (pooled-медианы и квантили, D1), не усреднением сегментных
+    значений. Инструменты между собой не объединяются.
+    """
     if len(outcomes) == 0:
         return pd.DataFrame()
     horizons = sorted({int(c[len("fwd_ret_h"):]) for c in outcomes.columns
@@ -101,29 +105,54 @@ def horizon_stats(outcomes: pd.DataFrame, quantiles: List[float],
     rows = []
     keys = ["ticker", "event_type", "direction", "segment", "horizon"]
     for gk, g in long.groupby(keys, sort=True):
-        v = g["fwd"].to_numpy(float)
-        n = len(v)
-        row = dict(zip(keys, gk))
-        row["n"] = n
-        row["mean"] = float(np.mean(v))
-        row["median"] = float(np.median(v))
-        row["std"] = float(np.std(v, ddof=1)) if n > 1 else np.nan
-        for q in quantiles:
-            row[f"q{int(round(q * 100))}"] = float(np.quantile(v, q))
-        row["pct_positive"] = float(np.mean(v > 0))
-        row["pct_negative"] = float(np.mean(v < 0))
-        if gk[2] == "up":
-            cont, rev = v > 0, v < 0
-        elif gk[2] == "down":
-            cont, rev = v < 0, v > 0
-        else:
-            cont = rev = np.zeros(n, dtype=bool)
-        row["pct_continuation"] = float(np.mean(cont)) if n else np.nan
-        row["pct_reversal"] = float(np.mean(rev)) if n else np.nan
-        row["insufficient_sample"] = bool(n < min_sample)
-        rows.append(row)
+        rows.append(_horizon_row(dict(zip(keys, gk)), g["fwd"].to_numpy(float),
+                                 quantiles, min_sample))
     stats = pd.DataFrame(rows)
-    return _append_all_segments(stats, min_sample)
+    pooled_keys = ["ticker", "event_type", "direction", "horizon"]
+    all_rows = []
+    for gk, g in long.groupby(pooled_keys, sort=True):
+        all_rows.append(_horizon_row({**dict(zip(pooled_keys, gk)), "segment": "ALL"},
+                                     g["fwd"].to_numpy(float), quantiles, min_sample))
+    if all_rows:
+        stats = pd.concat([stats, pd.DataFrame(all_rows)], ignore_index=True)
+    return stats
+
+
+def _excursion_row(keys: Dict[str, Any], g: pd.DataFrame,
+                   quantiles: List[float], min_sample: int) -> Dict[str, Any]:
+    """Статистики MFE/MAE одной группы по ПОЛНЫМ окнам (D1)."""
+    n_events = len(g)
+    full = g[g["complete"] & g["mfe"].notna()]
+    n = len(full)
+    row = dict(keys)
+    row["n_events"] = n_events
+    row["n_complete"] = n
+    row["n_partial_excluded"] = n_events - n
+    if n == 0:
+        return row
+    mfe, mae = full["mfe"].to_numpy(float), full["mae"].to_numpy(float)
+    ratio_ok = np.isfinite(mae) & (mae > 0) & np.isfinite(mfe)
+    ratios = mfe[ratio_ok] / mae[ratio_ok] if ratio_ok.any() else np.array([])
+    row["mfe_mean"] = float(np.mean(mfe))
+    row["mfe_median"] = float(np.median(mfe))
+    row["mfe_q25"] = float(np.quantile(mfe, quantiles[1]))
+    row["mfe_q75"] = float(np.quantile(mfe, quantiles[3]))
+    row["mae_mean"] = float(np.mean(mae))
+    row["mae_median"] = float(np.median(mae))
+    row["mae_q25"] = float(np.quantile(mae, quantiles[1]))
+    row["mae_q75"] = float(np.quantile(mae, quantiles[3]))
+    row["mfe_mae_ratio_median_events"] = float(np.median(ratios)) if len(ratios) else np.nan
+    row["mfe_mae_ratio_of_medians"] = (float(np.median(mfe)) / float(np.median(mae))
+                                       if float(np.median(mae)) != 0 else np.nan)
+    for col, name in (("mfe_atr", "mfe_atr_median"), ("mae_atr", "mae_atr_median"),
+                      ("tt_mfe", "time_to_mfe_median"), ("tt_mae", "time_to_mae_median"),
+                      ("max_drawdown", "max_drawdown_median"),
+                      ("max_cont", "max_continuation_median")):
+        v = full[col].to_numpy(float)
+        v = v[np.isfinite(v)]
+        row[name] = float(np.median(v)) if len(v) else np.nan
+    row["insufficient_sample"] = bool(n < min_sample)
+    return row
 
 
 def excursion_stats(outcomes: pd.DataFrame, quantiles: List[float],
@@ -131,7 +160,8 @@ def excursion_stats(outcomes: pd.DataFrame, quantiles: List[float],
     """MFE/MAE по (ticker, event_type, direction, segment, horizon).
 
     Распределения считаются только по ПОЛНЫМ окнам (частичные исключаются и
-    учитываются отдельно, чтобы не смещать распределение вниз).
+    учитываются отдельно, чтобы не смещать распределение вниз). Строки
+    segment='ALL' — по объединённым полным окнам одного тикера (pooled, D1).
     """
     if len(outcomes) == 0:
         return pd.DataFrame()
@@ -153,48 +183,25 @@ def excursion_stats(outcomes: pd.DataFrame, quantiles: List[float],
     rows = []
     keys = ["ticker", "event_type", "direction", "segment", "horizon"]
     for gk, g in long.groupby(keys, sort=True):
-        n_events = len(g)
-        full = g[g["complete"] & g["mfe"].notna()]
-        n = len(full)
-        row = dict(zip(keys, gk))
-        row["n_events"] = n_events
-        row["n_complete"] = n
-        row["n_partial_excluded"] = n_events - n
-        if n == 0:
-            rows.append(row)
-            continue
-        mfe, mae = full["mfe"].to_numpy(float), full["mae"].to_numpy(float)
-        ratio_ok = np.isfinite(mae) & (mae > 0) & np.isfinite(mfe)
-        ratios = mfe[ratio_ok] / mae[ratio_ok] if ratio_ok.any() else np.array([])
-        row["mfe_mean"] = float(np.mean(mfe))
-        row["mfe_median"] = float(np.median(mfe))
-        row["mfe_q25"] = float(np.quantile(mfe, quantiles[1]))
-        row["mfe_q75"] = float(np.quantile(mfe, quantiles[3]))
-        row["mae_mean"] = float(np.mean(mae))
-        row["mae_median"] = float(np.median(mae))
-        row["mae_q25"] = float(np.quantile(mae, quantiles[1]))
-        row["mae_q75"] = float(np.quantile(mae, quantiles[3]))
-        row["mfe_mae_ratio_median_events"] = float(np.median(ratios)) if len(ratios) else np.nan
-        row["mfe_mae_ratio_of_medians"] = (float(np.median(mfe)) / float(np.median(mae))
-                                           if float(np.median(mae)) != 0 else np.nan)
-        for col, name in (("mfe_atr", "mfe_atr_median"), ("mae_atr", "mae_atr_median"),
-                          ("tt_mfe", "time_to_mfe_median"), ("tt_mae", "time_to_mae_median"),
-                          ("max_drawdown", "max_drawdown_median"),
-                          ("max_cont", "max_continuation_median")):
-            v = full[col].to_numpy(float)
-            v = v[np.isfinite(v)]
-            row[name] = float(np.median(v)) if len(v) else np.nan
-        row["insufficient_sample"] = bool(n < min_sample)
-        rows.append(row)
+        rows.append(_excursion_row(dict(zip(keys, gk)), g, quantiles, min_sample))
     stats = pd.DataFrame(rows)
-    return _append_all_segments(stats, min_sample)
+    pooled_keys = ["ticker", "event_type", "direction", "horizon"]
+    all_rows = []
+    for gk, g in long.groupby(pooled_keys, sort=True):
+        all_rows.append(_excursion_row({**dict(zip(pooled_keys, gk)), "segment": "ALL"},
+                                       g, quantiles, min_sample))
+    if all_rows:
+        stats = pd.concat([stats, pd.DataFrame(all_rows)], ignore_index=True)
+    return stats
 
 
 def instrument_comparison(hstats: pd.DataFrame, estats: pd.DataFrame,
                           primary_horizon: int) -> pd.DataFrame:
     """Сравнение инструментов: каждая строка — один инструмент (без объединения).
 
-    Берётся segment='ALL', горизонт = primary_horizon.
+    Берётся segment='ALL', горизонт = primary_horizon. Начиная с исправления D1
+    значения segment='ALL' — pooled-статистики по объединённым наблюдениям
+    инструмента (не взвешенные средние сегментных значений).
     """
     if len(hstats) == 0 or len(estats) == 0:
         return pd.DataFrame()

@@ -21,7 +21,7 @@ import numpy as np
 import pandas as pd
 
 import research
-from research import data_loader, data_validation, event_study, features, market_events
+from research import data_loader, data_validation, event_study, features, market_events, session_policy
 from research.config import PROJECT_ROOT
 
 INTERVAL_LABELS = {1: "1m", 5: "5m", 10: "10m", 15: "15m", 30: "30m", 60: "1h",
@@ -120,7 +120,9 @@ def run_pipeline(settings: Dict[str, Any], instruments: List[Dict[str, Any]],
     input_hashes = collect_input_hashes(raw_files, project_root)
     experiment_id = compute_experiment_id(input_hashes, settings)
 
-    frames, load_log = data_loader.load_all_raw(raw_dir, instruments)
+    tf_cfg = settings.get("time_filter") or {}
+    tz_policy = dict(tf_cfg) if tf_cfg.get("enabled") else None
+    frames, load_log = data_loader.load_all_raw(raw_dir, instruments, tz_policy=tz_policy)
     for entry in load_log:
         if entry["level"] in ("warning", "error"):
             warnings.append({"source": "data_loader", "message": f"{entry['file']}: {entry['message']}"})
@@ -165,6 +167,40 @@ def run_pipeline(settings: Dict[str, Any], instruments: List[Dict[str, Any]],
             analysis_frames[ticker] = prepared
     for note in analysis_log:
         warnings.append({"source": "analysis_policy", "message": note})
+
+    # Исследовательская временная политика (REGULAR_SESSION_ONLY): только
+    # пн–пт, 10:00 включительно … 23:00 исключительно, обычные календарные
+    # рабочие дни; государственные праздники исключаются, даже если биржа
+    # проводит дополнительные сессии. Фильтрация выполняется В ПАМЯТИ после
+    # загрузки — исходные CSV не изменяются. Основная и вечерняя сессии
+    # получают разные continuity_id; реальные внутрисессионные пропуски тоже
+    # разрезают сегменты. Rolling-признаки при этом НЕ сбрасываются на
+    # границах сессий (история сохраняется, look-ahead отсутствует).
+    session_filter_report: Dict[str, Any] = {"enabled": bool(tf_cfg.get("enabled"))}
+    if session_filter_report["enabled"]:
+        session_filter_report["policy"] = session_policy.summarize_policy(tf_cfg)
+        filtered_frames: Dict[str, pd.DataFrame] = {}
+        per_ticker: Dict[str, Dict[str, Any]] = {}
+        for ticker in sorted(analysis_frames):
+            f_tf, f_rep = session_policy.apply_time_filter(analysis_frames[ticker], tf_cfg)
+            if len(f_tf) < 3:
+                analysis_log.append(
+                    f"{ticker}: исключён из анализа — после исследовательской временной "
+                    f"фильтрации осталось {len(f_tf)} строк")
+                continue
+            f_tf, seg_rep = session_policy.assign_continuity(f_tf, ticker, tf_cfg)
+            f_rep.update(seg_rep)
+            filtered_frames[ticker] = f_tf
+            per_ticker[ticker] = f_rep
+        analysis_frames = filtered_frames
+        session_filter_report["tickers"] = per_ticker
+        session_filter_report["totals"] = session_policy.aggregate_reports(per_ticker)
+        warnings.append({"source": "session_policy",
+                         "message": "исследовательская временная политика активна: "
+                                    "GAPS-предупреждения валидатора относятся к НЕфильтрованным "
+                                    "данным; плановые перерывы и исключённые интервалы "
+                                    "классифицированы в разделе 'session_filter' отчёта качества"})
+    results["session_filter_report"] = session_filter_report
     results["analysis_frames"] = analysis_frames
 
     if not analysis_frames:
@@ -241,6 +277,9 @@ def run_pipeline(settings: Dict[str, Any], instruments: List[Dict[str, Any]],
             "timeframe": _interval_label(med_min),
             "source_file": frames[ticker].attrs.get("source_file", ""),
         }
+        if per_ticker := session_filter_report.get("tickers", {}).get(ticker):
+            data_summary[ticker]["segments_count"] = per_ticker["segments_count"]
+            data_summary[ticker]["rows_before_time_filter"] = per_ticker["rows_before"]
     results["data_summary"] = data_summary
     return results
 

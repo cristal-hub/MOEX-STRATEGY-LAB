@@ -5,7 +5,9 @@
     experiment_id создаётся каталог с суффиксом -2, -3, ...;
   * run_utc (время запуска) пишется только в run_metadata.json; все
     аналитические таблицы детерминированы содержимым данных и настроек;
-  * CSV пишутся с фиксированной точностью (float_format='%.6f') и сортировкой.
+  * CSV пишутся с полной точностью float64 (float_format='%.17g', исправление
+    D4: независимое воспроизведение не зависит от округления до 6 знаков)
+    и сортировкой; per-event результаты сохраняются в outcomes.csv (D3).
 """
 from __future__ import annotations
 
@@ -76,12 +78,71 @@ def write_csv(path: Path, df: Optional[pd.DataFrame]) -> None:
     if df is None or len(df) == 0:
         path.write_text("", encoding="utf-8", newline="\n")
         return
-    df.to_csv(path, index=False, float_format="%.6f", encoding="utf-8",
+    # D4: %.17g сохраняет точность float64 (round-trip), чтобы статистику
+    # можно было независимо воспроизвести из CSV без повторного запуска.
+    df.to_csv(path, index=False, float_format="%.17g", encoding="utf-8",
               lineterminator="\n")
 
 
 def _df_or_empty(df):
     return df if df is not None and len(df) else pd.DataFrame()
+
+
+def session_filter_markdown(sfr: Optional[Dict[str, Any]]) -> str:
+    """Раздел отчёта качества: исследовательская временная политика (§7 ТЗ).
+
+    Разделяет плановые перерывы, исключённые выходные/праздники (включая
+    дополнительные сессии биржи в эти даты) и реальные внутрисессионные
+    пропуски данных. Плановый перерыв не считается повреждением данных.
+    """
+    if not sfr or not sfr.get("enabled"):
+        return ""
+    lines = ["", "## Исследовательская временная фильтрация (REGULAR_SESSION_ONLY)", ""]
+    pol = sfr.get("policy") or {}
+    lines.append(f"- политика: пн–пт, {pol.get('start_inclusive')} включительно … "
+                 f"{pol.get('end_exclusive')} исключительно; зона {pol.get('tz')}; "
+                 f"граница основной/вечерняя сессия: {pol.get('evening_start')} "
+                 f"(разные continuity_id)")
+    lines.append(f"- календарь государственных праздников: {pol.get('calendar_name')} "
+                 f"версия {pol.get('calendar_version')} ({pol.get('calendar_source')}); "
+                 f"праздники исключаются даже при наличии дополнительных сессий биржи; "
+                 f"праздник ≠ «нет торгов на бирже» — фактические сессии биржи в "
+                 f"праздничные даты фиксируются ниже")
+    lines.append(f"- временные метки: {pol.get('naive_tz_policy')} / "
+                 f"{pol.get('aware_tz_policy')} → {pol.get('tz')} (naive интерпретируются "
+                 f"как московское время ТОЛЬКО по явной политике — это допущение, "
+                 f"не подтверждение поставщика данных)")
+    tot = sfr.get("totals") or {}
+    lines.append(f"- строк до фильтра: {tot.get('rows_before', 0)}; после: "
+                 f"{tot.get('rows_after', 0)}; исключено: выходные "
+                 f"{tot.get('excluded_weekend_rows', 0)}, праздники "
+                 f"{tot.get('excluded_holiday_rows', 0)}, вне окна "
+                 f"{tot.get('excluded_out_of_window_rows', 0)}")
+    lines.append(f"- непрерывных сегментов (continuity_id): {tot.get('segments_count', 0)}; "
+                 f"переходов через сутки: {tot.get('overnight_day_transitions', 0)}; "
+                 f"границ основная↔вечерняя: {tot.get('main_evening_transitions', 0)}; "
+                 f"реальных внутрисессионных пропусков: "
+                 f"{tot.get('real_intra_session_gaps', 0)}")
+    for ticker, rep in sorted((sfr.get("tickers") or {}).items()):
+        hol = rep.get("holiday_dates_with_rows") or {}
+        weekend = rep.get("weekend_dates_with_rows") or []
+        if hol:
+            lines.append(f"- {ticker}: строки в государственные праздники (фактические "
+                         f"сессии биржи, исключённые исследовательской политикой): " +
+                         ", ".join(f"{d}: {n} строк" for d, n in hol.items()))
+        if weekend:
+            lines.append(f"- {ticker}: строки в выходные (дополнительные сессии биржи, "
+                         f"исключены всегда): {', '.join(weekend)}")
+        for g in rep.get("real_gap_details", []):
+            lines.append(f"- {ticker}: реальный пропуск данных внутри сессии: "
+                         f"{g['from']} → {g['to']} ({g['minutes']} мин) — continuity_id "
+                         f"разрезан, окна результатов через него не строятся")
+    lines.append("")
+    lines.append("Примечание: GAPS-предупреждения валидатора относятся к НЕфильтрованным "
+                 "данным; приведённые выше счётчики классифицируют интервалы по "
+                 "исследовательской политике.")
+    lines.append("")
+    return "\n".join(lines)
 
 
 def write_reports(results: Dict[str, Any], reports_dir: Path,
@@ -102,6 +163,8 @@ def write_reports(results: Dict[str, Any], reports_dir: Path,
         "python": sys.version.split()[0], "pandas": pd.__version__,
         "numpy": np.__version__,
         "platform": platform.platform(),
+        "time_filter": (results.get("session_filter_report") or {}).get("policy"),
+        "time_filter_enabled": bool((results.get("session_filter_report") or {}).get("enabled")),
     })
     write_json(exp_dir / "input_hashes.json", results["input_hashes"])
     write_json(exp_dir / "config_snapshot.json",
@@ -109,14 +172,19 @@ def write_reports(results: Dict[str, Any], reports_dir: Path,
 
     quality = results["quality_reports"]
     write_json(exp_dir / "data_quality.json",
-               {"summary": results["quality_summary"], "reports": quality})
+               {"summary": results["quality_summary"], "reports": quality,
+                "session_filter": results.get("session_filter_report")})
+    sfr_md = session_filter_markdown(results.get("session_filter_report"))
     (exp_dir / "data_quality.md").write_text(
-        data_validation.quality_markdown(quality, results["quality_summary"]),
+        data_validation.quality_markdown(quality, results["quality_summary"]) + sfr_md,
         encoding="utf-8", newline="\n")
 
     write_csv(exp_dir / "features_summary.csv", pd.DataFrame(
         [{"ticker": t, **s} for t, s in sorted(results.get("features_summaries", {}).items())]))
     write_csv(exp_dir / "events.csv", _df_or_empty(results.get("events")))
+    # D3: полный набор индивидуальных результатов — агрегаты воспроизводятся
+    # из этого файла без повторного запуска конвейера.
+    write_csv(exp_dir / "outcomes.csv", _df_or_empty(results.get("outcomes")))
     write_csv(exp_dir / "event_counts.csv", _df_or_empty(results.get("event_counts")))
     write_csv(exp_dir / "stats_by_horizon.csv", _df_or_empty(results.get("stats_horizon")))
     write_csv(exp_dir / "excursion_stats.csv", _df_or_empty(results.get("stats_excursion")))
@@ -167,6 +235,28 @@ def _analysis_markdown(results: Dict[str, Any], command: str, note: str) -> str:
     parts.append(f"Инструментов с ошибками данных: {qs['status_errors']}; "
                  f"с предупреждениями: {qs['status_warnings']}; чистых: {qs['status_ok']}. "
                  f"Подробности: data_quality.md / data_quality.json.")
+    sfr = results.get("session_filter_report")
+    if sfr and sfr.get("enabled"):
+        parts.append("")
+        parts.append("### 2.1 Исследовательская временная фильтрация")
+        parts.append("")
+        tot = sfr.get("totals") or {}
+        pol = sfr.get("policy") or {}
+        parts.append(f"Политика: пн–пт, {pol.get('start_inclusive')} включительно … "
+                     f"{pol.get('end_exclusive')} исключительно; официальные праздники "
+                     f"исключаются (в т.ч. при дополнительных сессиях биржи); зона "
+                     f"{pol.get('tz')}; основная/вечерняя сессии разделяются по "
+                     f"{pol.get('evening_start')} (разные continuity_id).")
+        parts.append(f"Строк до фильтра: {tot.get('rows_before', 0)}; после: "
+                     f"{tot.get('rows_after', 0)}; исключено: выходные "
+                     f"{tot.get('excluded_weekend_rows', 0)}, праздники "
+                     f"{tot.get('excluded_holiday_rows', 0)}, вне окна "
+                     f"{tot.get('excluded_out_of_window_rows', 0)}; сегментов "
+                     f"{tot.get('segments_count', 0)}; реальных внутрисессионных "
+                     f"пропусков {tot.get('real_intra_session_gaps', 0)}. "
+                     f"Окна результатов не пересекают границы сегментов; "
+                     f"исключённые окна учитываются как n_partial_excluded / "
+                     f"window_crosses_continuity. Подробности: data_quality.md.")
     parts.append("")
     for note_item in results.get("analysis_log", []):
         parts.append(f"- политика анализа: {note_item}")

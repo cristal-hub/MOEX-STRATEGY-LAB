@@ -151,9 +151,16 @@ def validate_ticker(ticker: str, df: pd.DataFrame, settings: Dict[str, Any]) -> 
             n, _examples(bad_idx, lambda i, col=col: f"{col} не является числом", max_ex), True)
 
     if getattr(df["timestamp"].dtype, "tz", None) is not None:
-        add(warnings, "TZ_AWARE",
-            "timestamp содержит часовую зону; приведите данные к наивному времени (MSK), "
-            "чтобы сравнение инструментов было корректным", len(df))
+        tf_cfg = settings.get("time_filter") or {}
+        if tf_cfg.get("enabled"):
+            add(warnings, "TZ_AWARE_POLICY",
+                "timestamp содержат часовую зону согласно активной политике "
+                f"time_filter (приведены к {tf_cfg.get('tz', 'Europe/Moscow')}); "
+                "это ожидаемое поведение, а не проблема данных", len(df))
+        else:
+            add(warnings, "TZ_AWARE",
+                "timestamp содержит часовую зону; приведите данные к наивному времени (MSK), "
+                "чтобы сравнение инструментов было корректным", len(df))
 
     ohlc_bad = check_ohlc(df)
     if ohlc_bad.any():

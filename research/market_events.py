@@ -152,6 +152,7 @@ def detect_events(f: pd.DataFrame, ticker: str, dcfg: Dict[str, Any]) -> pd.Data
 def _event_rows(f: pd.DataFrame, ticker: str, positions: List[int],
                 event_type: str, direction: str) -> List[Dict[str, Any]]:
     rows = []
+    has_cid = "continuity_id" in f.columns
     for i in positions:
         row: Dict[str, Any] = {
             "ticker": ticker,
@@ -161,6 +162,9 @@ def _event_rows(f: pd.DataFrame, ticker: str, positions: List[int],
             "direction": direction,
             "price": float(f["close"].iloc[i]),
         }
+        if has_cid:
+            # непрерывный сегмент события: окна результатов не должны его покидать
+            row["continuity_id"] = str(f["continuity_id"].iloc[i])
         for col in CONTEXT_COLUMNS:
             val = f[col].iloc[i] if col in f.columns else np.nan
             row[col] = float(val) if pd.notna(val) else np.nan

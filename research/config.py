@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -78,6 +79,25 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "drop_error_rows": True,
         "exclude_ticker_on_conflicting_duplicates": True,
     },
+    # Исследовательская временная политика (REGULAR_SESSION_ONLY). По умолчанию
+    # выключена — прежнее поведение конвейера полностью сохраняется. Включается
+    # в config/research_settings.json (enabled: true).
+    "time_filter": {
+        "enabled": False,
+        "tz": "Europe/Moscow",
+        "naive_tz_policy": "assume_moscow",
+        "aware_tz_policy": "convert",
+        "start_inclusive": "10:00",
+        "end_exclusive": "23:00",
+        "evening_start": "19:00",
+        "real_gap_threshold_minutes": 15,
+        "calendar": {
+            "name": "rf_statutory_nonworking",
+            "version": "unspecified",
+            "source": "не задан — укажите версию и источник списка праздников",
+            "holidays": [],
+        },
+    },
     "export": {"float_digits": 6},
 }
 
@@ -112,6 +132,36 @@ def _validate_settings(settings: Dict[str, Any]) -> None:
         raise ConfigError("detectors.impulse.atr_mult должен быть > 0")
     if settings["statistics"]["min_sample_size"] < 1:
         raise ConfigError("statistics.min_sample_size должен быть >= 1")
+
+    tf = settings.get("time_filter") or {}
+    if tf.get("enabled"):
+        for key, policy_values in (("naive_tz_policy", ("assume_moscow", "error")),
+                                   ("aware_tz_policy", ("convert", "error"))):
+            if tf.get(key) not in policy_values:
+                raise ConfigError(
+                    f"time_filter.{key}: допустимо {' / '.join(policy_values)}, "
+                    f"получено {tf.get(key)!r}")
+        for key in ("start_inclusive", "end_exclusive", "evening_start"):
+            try:
+                datetime.strptime(str(tf.get(key, "")), "%H:%M")
+            except (ValueError, TypeError) as exc:
+                raise ConfigError(f"time_filter.{key}: ожидалось время HH:MM ({exc})") from exc
+        if not (tf["start_inclusive"] < tf["evening_start"] < tf["end_exclusive"]):
+            raise ConfigError(
+                "time_filter: требуется start_inclusive < evening_start < end_exclusive")
+        try:
+            float(tf.get("real_gap_threshold_minutes", 15))
+        except (TypeError, ValueError) as exc:
+            raise ConfigError("time_filter.real_gap_threshold_minutes должен быть числом") from exc
+        cal = tf.get("calendar") or {}
+        if not cal.get("version") or not cal.get("source"):
+            raise ConfigError(
+                "time_filter.calendar: при enabled=true обязаны быть явные version и "
+                "source (запрещено молчаливое применение неизвестного календаря)")
+        if not cal.get("holidays"):
+            raise ConfigError(
+                "time_filter.calendar.holidays: пустой список праздников при enabled=true — "
+                "перечислите даты явно или отключите фильтр")
 
 
 def load_research_settings(config_dir: Path, overrides: Dict[str, Any] | None = None) -> Dict[str, Any]:

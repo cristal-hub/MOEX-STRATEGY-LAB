@@ -35,6 +35,7 @@ def export_glm_package(results: Dict[str, Any], glm_reports_dir: Path,
     write_csv(exp_dir / "features_summary.csv", pd.DataFrame(
         [{"ticker": t, **s} for t, s in sorted(results.get("features_summaries", {}).items())]))
     write_csv(exp_dir / "events.csv", _df_or_empty(results.get("events")))
+    write_csv(exp_dir / "outcomes.csv", _df_or_empty(results.get("outcomes")))
     write_csv(exp_dir / "event_counts.csv", _df_or_empty(results.get("event_counts")))
     write_csv(exp_dir / "stats_by_horizon.csv", _df_or_empty(results.get("stats_horizon")))
     write_csv(exp_dir / "excursion_stats.csv", _df_or_empty(results.get("stats_excursion")))
@@ -123,6 +124,10 @@ def _overview_markdown(results: Dict[str, Any]) -> str:
     parts.append("- `features_summary.csv` — сводки рассчитанных признаков по инструментам "
                  "(сырые свечи и полные массивы признаков в пакет НЕ включены)")
     parts.append("- `events.csv` — все события с контекстом; `event_counts.csv` — количество")
+    parts.append("- `outcomes.csv` — ПОЛНЫЙ набор индивидуальных результатов каждого события "
+                 "(сегмент IS/Val/OOS, continuity_id, все горизонты, MFE/MAE, fwd_ret, "
+                 "флаги полноты окна); агрегированные таблицы воспроизводятся из этого "
+                 "файла без повторного запуска конвейера")
     parts.append("- `stats_by_horizon.csv` — форвард-статистика по горизонтам")
     parts.append("- `excursion_stats.csv` — MFE/MAE, время до экстремумов, просадки")
     parts.append("- `instrument_comparison.csv` — сравнение инструментов (каждый — отдельная строка)")
@@ -173,6 +178,21 @@ def _limitations_markdown(results: Dict[str, Any]) -> str:
     parts.append("")
     parts.append("- RESEARCH ONLY: измерения, не сигналы и не стратегия; никакой торговли.")
     parts.append("- Пороги детекторов заданы конфигурацией, а не оптимизацией по прибыли.")
+    parts.append("- Исследовательская временная политика (если активна, см. run_metadata/"
+                 "data_quality): пн–пт 10:00–23:00 (Москва), официальные праздники исключены "
+                 "даже при дополнительных сессиях биржи; основная и вечерняя сессии — разные "
+                 "непрерывные сегменты (continuity_id); окна результатов не пересекают их "
+                 "границы. Исследовательская политика НЕ равна торговому календарю биржи: "
+                 "строки в праздничные даты означают фактические (дополнительные) сессии "
+                 "биржи, исключённые политикой пользователя.")
+    parts.append("- Naive-метки времени интерпретируются как Europe/Moscow по явной "
+                 "политике (assume_moscow) — это документированное допущение, а не "
+                 "подтверждение поставщика данных.")
+    parts.append("- Статистика segment='ALL' считается по объединённым наблюдениям "
+                 "(pooled), а не усреднением сегментных значений (исправление D1); "
+                 "для neutral-событий продолжение/разворот выводятся как пустые значения, "
+                 "а не 0.0 (исправление D2); индивидуальные результаты сохранены в "
+                 "outcomes.csv (D3); CSV пишутся с полной точностью float64 (D4).")
     parts.append("- MFE/MAE считают экстремумы high/low после события; цена исполнения "
                  "и проскальзывание не моделируются — величины это НЕ доходности.")
     parts.append("- Частичные окна в конце выборки исключены из распределений "

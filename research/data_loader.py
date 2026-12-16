@@ -10,10 +10,13 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
+
+from research import session_policy
 
 REQUIRED_COLUMNS = ["timestamp", "ticker", "open", "high", "low", "close", "volume"]
 OPTIONAL_COLUMNS = ["instrument_id", "timeframe", "trading_session"]
@@ -50,12 +53,19 @@ def _map_ticker_from_filename(stem: str, tickers: List[str]) -> Optional[str]:
 
 
 def load_csv(path: Path, known_tickers: List[str],
-             ticker_override: Optional[str] = None):
+             ticker_override: Optional[str] = None,
+             tz_policy: Optional[Dict[str, Any]] = None):
     """Читает один CSV. Возвращает (dataframe_в_исходном_порядке_строк, load_info).
 
     DataFrame содержит нормализованные колонки: timestamp (datetime64, NaT при
     ошибке парсинга), open/high/low/close/volume (float64, NaN при ошибке),
     ticker (строка) и все найденные опциональные колонки как есть.
+
+    tz_policy — явная политика обработки временных зон (research/session_policy):
+    None = поведение без изменений (метки времени не трогаются); словарь с
+    ключами tz / naive_tz_policy / aware_tz_policy приводит метки к одной зоне
+    (naive локализуются только при явно установленной 'assume_moscow'; aware
+    конвертируются; смешение naive и aware в одном файле — понятная ошибка).
     """
     path = Path(path)
     known = [t["ticker"] if isinstance(t, dict) else str(t).upper()
@@ -78,6 +88,7 @@ def load_csv(path: Path, known_tickers: List[str],
         "ticker_source": None,
         "unparsable_timestamps": 0,
         "tz_aware_timestamps": 0,
+        "tz_normalized": None,
         "unparsable_numeric": {},
     }
 
@@ -94,10 +105,37 @@ def load_csv(path: Path, known_tickers: List[str],
                 f"{path.name}: нет колонки 'ticker' и тикер не определяется по имени файла")
         info["ticker_source"] = "filename"
 
-    ts = pd.to_datetime(raw["timestamp"], errors="coerce", format="mixed", dayfirst=False)
+    ts_strings = raw["timestamp"].str.strip()
+    non_empty = ts_strings[ts_strings.ne("")]
+    if len(non_empty):
+        has_offset = non_empty.str.contains(r"(?:Z|[+-]\d{2}:?\d{2})$", regex=True)
+        aware_n = int(has_offset.sum())
+        naive_n = int((~has_offset).sum())
+        if aware_n and naive_n:
+            raise DataLoadError(
+                f"{path.name}: смешение naive и aware меток времени в одном файле "
+                f"(aware строк: {aware_n}, naive строк: {naive_n}); приведите данные "
+                f"к одной форме (см. research/session_policy)")
+        if aware_n:
+            info["tz_aware_timestamps"] = aware_n
+    try:
+        ts = pd.to_datetime(non_empty, errors="coerce", format="mixed", dayfirst=False)
+    except ValueError as exc:
+        raise DataLoadError(
+            f"{path.name}: не удалось разобрать timestamp единым образом: {exc}") from exc
+    # восстанавливаем NaT на месте пустых/битых строк исходного порядка
+    ts = ts.reindex(raw.index)
     info["unparsable_timestamps"] = int(ts.isna().sum())
-    if getattr(ts.dtype, "tz", None) is not None:
-        info["tz_aware_timestamps"] = int(len(ts))
+    if getattr(ts.dtype, "tz", None) is None:
+        info["tz_aware_timestamps"] = 0
+
+    if tz_policy:
+        source_form = "aware" if getattr(ts.dtype, "tz", None) is not None else "naive"
+        try:
+            ts = session_policy.normalize_timestamps(ts, tz_policy)
+        except ValueError as exc:
+            raise DataLoadError(f"{path.name}: {exc}") from exc
+        info["tz_normalized"] = f"{source_form} -> {tz_policy.get('tz', 'Europe/Moscow')}"
 
     out = pd.DataFrame(index=range(len(raw)))
     out["timestamp"] = ts
@@ -116,11 +154,14 @@ def load_csv(path: Path, known_tickers: List[str],
     return out, info
 
 
-def load_all_raw(raw_dir: Path, instruments: List[Dict[str, Any]]):
+def load_all_raw(raw_dir: Path, instruments: List[Dict[str, Any]],
+                 tz_policy: Optional[Dict[str, Any]] = None):
     """Загружает все CSV из data/raw. Возвращает (frames, logs).
 
     frames: {ticker: DataFrame в исходном порядке строк}
     logs:   список записей о загрузке (файл, тикер, проблемы, решения).
+    tz_policy — явная политика обработки временных зон (см. load_csv); None
+    означает прежнее поведение без преобразования зон.
     """
     known = [inst["ticker"] for inst in instruments]
     frames: Dict[str, pd.DataFrame] = {}
@@ -134,7 +175,7 @@ def load_all_raw(raw_dir: Path, instruments: List[Dict[str, Any]]):
 
     for path in files:
         try:
-            df, info = load_csv(path, known)
+            df, info = load_csv(path, known, tz_policy=tz_policy)
         except DataLoadError as exc:
             logs.append({"level": "error", "file": path.name, "ticker": None,
                          "message": str(exc)})
@@ -156,8 +197,10 @@ def load_all_raw(raw_dir: Path, instruments: List[Dict[str, Any]]):
             sub = sub.copy()
             sub.attrs["source_file"] = path.name
             frames[ticker] = sub.reset_index(drop=True)
+            tz_note = f"; зона: {info['tz_normalized']}" if info.get("tz_normalized") else ""
             logs.append({"level": "info", "file": path.name, "ticker": ticker,
-                         "message": f"загружено {len(sub)} строк (источник тикера: {info['ticker_source']})"})
+                         "message": f"загружено {len(sub)} строк (источник тикера: "
+                                    f"{info['ticker_source']}){tz_note}"})
 
         if info["unparsable_timestamps"] or info["unparsable_numeric"]:
             logs.append({"level": "warning", "file": path.name, "ticker": None,
