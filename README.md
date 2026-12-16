@@ -302,7 +302,11 @@ close/local_extreme − 1; drawdown_from_peak = close/max(close за `peak_windo
 
 `reports/<experiment_id>/`: `run_metadata.json` (время запуска, команда, версии,
 параметры time_filter), `input_hashes.json` (SHA256 данных и кода),
-`config_snapshot.json`, `data_quality.json/md` (+ раздел session_filter),
+`config_snapshot.json`, `data_quality.json/md` (+ раздел session_filter;
+`stats.first/last_timestamp` — период ИСХОДНЫХ загруженных данных, заполняется
+всегда с пояснением зоны `timestamp_tz` и областью `period_scope`;
+`filtered_period` — период после исследовательской фильтрации; naive
+timestamp интерпретируются по `naive_tz_policy`, не как UTC),
 `features_summary.csv`, `events.csv`, `outcomes.csv` — полный набор
 индивидуальных результатов каждого события (сегмент, continuity_id, все
 горизонты, MFE/MAE, fwd_ret, границы окна window_start_ts/window_end_ts,

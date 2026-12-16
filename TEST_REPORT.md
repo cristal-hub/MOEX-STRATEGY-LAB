@@ -1,6 +1,57 @@
 # Итоговый отчёт о тестировании
 
-## Часть 2 — границы IS / Validation / OOS (актуальная поставка)
+## Часть 3 — Stage 1: период в отчёте качества данных (актуальная поставка)
+
+**Дата:** 2026-12-16 · **База:** commit `2dd16084ab3dd5f9032e793e3684cc1ac972979a`
+**Среда:** Linux x86_64, Python 3.12.16, pandas 2.2.3, numpy 2.1.3
+
+### Причина дефекта
+
+`research/data_validation.py` заполнял `stats.first/last_timestamp` только при
+наивных метках (`tz_ok = dtype.tz is None`). После введения tz-политики
+загрузчика все фреймы aware (naive → Europe/Moscow по `naive_tz_policy`) —
+условие всегда ложно → поля `null` для всех пяти тикеров при 9 087 корректных
+метках в каждом CSV.
+
+### Автоматические тесты
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python -m pytest -q -p no:cacheprovider                          # 139 passed
+PYTHONDONTWRITEBYTECODE=1 python -m pytest -q -p no:cacheprovider -W error::FutureWarning  # 139 passed
+```
+
+**139 passed, 0 failed** — все 134 предыдущих сохранены, добавлено 5 в
+`tests/test_data_quality_timestamps.py`: naive по `naive_tz_policy` (не UTC),
+aware Europe/Moscow (+03:00), aware UTC (как есть), регрессия «корректные
+временные метки не превращаются в null» (json + markdown), разделение
+raw/filtered периодов в pipeline и `data_quality.json` + неизменность CSV.
+
+### Полный pipeline на реальных staged CSV — ВЫПОЛНЕН
+
+`run_lab.py analyze` + `run_lab.py export-glm`, experiment `b893e7f6e0c3`
+(5 тикеров, 9 087 строк в каждом CSV).
+
+| Проверка | Результат |
+|---|---|
+| SHA256 исходных CSV до/после | идентичны — файлы не изменены |
+| `stats.first/last_timestamp` (все 5 тикеров) | `2026-09-14 07:00:00+03:00 … 2026-11-13 23:45:00+03:00` — null больше нет; значения совпадают с первой/последней строкой каждого CSV |
+| `period_scope` / `timestamp_tz` | «raw_loaded_data … ДО исследовательской фильтрации» / «aware (Europe/Moscow); aware_tz_policy=convert» |
+| `filtered_period` | `2026-09-14 10:00:00+03:00 … 2026-11-13 22:55:00+03:00`, 6 864 строки на тикер |
+| data_quality.md | нет «None … None»; 5 строк «период исходных данных» + 5 строк «период анализа» |
+| Исследовательские расчёты | outcomes.csv (17 891 × 127), events, fwd_ret, MFE — идентичны предыдущему прогону; stats_by_horizon / excursion_stats / segment_comparison — побайтно идентичны |
+| GLM-пакет | data_quality.json с заполненными периодами и filtered_period |
+
+### Ограничения
+
+- `first/last_timestamp` теперь содержат смещение `+03:00` (aware-значения
+  после приведения по политике) — потребители, сравнивающие строки со
+  «сырыми» наивными метками, должны это учитывать.
+- Отчёт качества по-прежнему строится по исходным (предфильтрованным) данным;
+  отфильтрованный период добавлен отдельным полем.
+
+---
+
+## Часть 2 — границы IS / Validation / OOS
 
 **Дата:** 2026-12-16 · **База:** commit `5a355357f9dbfee7a352d2179688c4db2724b14d`
 **Среда:** Linux x86_64, Python 3.12.16, pandas 2.2.3, numpy 2.1.3

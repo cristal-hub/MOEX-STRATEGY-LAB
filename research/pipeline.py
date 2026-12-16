@@ -202,6 +202,22 @@ def run_pipeline(settings: Dict[str, Any], instruments: List[Dict[str, Any]],
                                     "классифицированы в разделе 'session_filter' отчёта качества"})
     results["session_filter_report"] = session_filter_report
     results["analysis_frames"] = analysis_frames
+    if session_filter_report.get("enabled"):
+        # Период ПОСЛЕ исследовательской фильтрации — отдельным полем отчёта
+        # качества: stats.first/last_timestamp относятся к исходным данным
+        # (period_scope), filtered_period — к данным анализа (req.7 ТЗ Stage 1).
+        for ticker, rep in quality_reports.items():
+            f = analysis_frames.get(ticker)
+            if f is not None and len(f):
+                rep["filtered_period"] = {
+                    "rows": int(len(f)),
+                    "first_timestamp": str(f["timestamp"].iloc[0]),
+                    "last_timestamp": str(f["timestamp"].iloc[-1]),
+                }
+            else:
+                rep["filtered_period"] = {"rows": 0,
+                                          "first_timestamp": None,
+                                          "last_timestamp": None}
 
     if not analysis_frames:
         results["status"] = "no_analyzable_data"

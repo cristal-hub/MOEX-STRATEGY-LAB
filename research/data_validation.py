@@ -209,12 +209,38 @@ def validate_ticker(ticker: str, df: pd.DataFrame, settings: Dict[str, Any]) -> 
         add(warnings, "GAPS",
             "аномальные интервалы между свечами (могут быть пропусками данных или "
             "плановыми перерывами торговой сессии)", len(gaps), gaps[:max_ex])
-    tz_ok = getattr(df["timestamp"].dtype, "tz", None) is None
+
+    # Период исходных данных заполняется ВСЕГДА (naive и aware): раньше поля
+    # обнулялись для aware-фреймов, хотя после применения tz-политики загрузчика
+    # все фреймы aware (naive интерпретируются как Europe/Moscow по
+    # naive_tz_policy) — дефект "first_timestamp/last_timestamp = null".
+    # Значения — стены часов ИСХОДНЫХ загруженных данных (до исследовательской
+    # временной фильтрации); отфильтрованный период pipeline добавляет
+    # отдельным полем filtered_period.
+    ts_tz = getattr(df["timestamp"].dtype, "tz", None)
+    tf_cfg = settings.get("time_filter") or {}
+    if len(df):
+        first_ts = str(df["timestamp"].min())
+        last_ts = str(df["timestamp"].max())
+    else:
+        first_ts = last_ts = None
+    if ts_tz is not None:
+        ts_tz_note = (f"timestamp aware ({ts_tz}); приведение к одной зоне выполнено "
+                      f"загрузчиком по aware_tz_policy="
+                      f"{tf_cfg.get('aware_tz_policy', 'convert')}")
+    else:
+        ts_tz_note = (f"timestamp naive — интерпретируются как "
+                      f"{tf_cfg.get('tz', 'Europe/Moscow')} по "
+                      f"naive_tz_policy={tf_cfg.get('naive_tz_policy', 'assume_moscow')} "
+                      f"(не UTC)")
 
     stats = {
         "rows": int(len(df)),
-        "first_timestamp": str(df["timestamp"].min()) if tz_ok else None,
-        "last_timestamp": str(df["timestamp"].max()) if tz_ok else None,
+        "first_timestamp": first_ts,
+        "last_timestamp": last_ts,
+        "period_scope": "raw_loaded_data (исходные загруженные данные, "
+                        "ДО исследовательской временной фильтрации)",
+        "timestamp_tz": ts_tz_note,
         "median_interval_minutes": (round(median.total_seconds() / 60, 1)
                                     if median is not None and pd.notna(median) else None),
         "gaps_found": len(gaps),
@@ -272,8 +298,19 @@ def quality_markdown(reports: Dict[str, Dict], summary: Dict[str, Any]) -> str:
     for ticker, rep in reports.items():
         lines.append(f"## {ticker} — статус: **{rep['status']}** ({rep['rows']} строк)")
         st = rep["stats"]
-        lines.append(f"- период: {st.get('first_timestamp')} … {st.get('last_timestamp')}; "
-                     f"медианный интервал: {st.get('median_interval_minutes')} мин")
+        lines.append(f"- период исходных данных (до исследовательской фильтрации): "
+                     f"{st.get('first_timestamp')} … {st.get('last_timestamp')}"
+                     + (f"; {st['timestamp_tz']}" if st.get("timestamp_tz") else "")
+                     + f"; медианный интервал: {st.get('median_interval_minutes')} мин")
+        fp = rep.get("filtered_period")
+        if fp:
+            if fp.get("rows"):
+                lines.append(f"- период анализа (после исследовательской фильтрации): "
+                             f"{fp.get('first_timestamp')} … {fp.get('last_timestamp')} "
+                             f"({fp.get('rows')} строк)")
+            else:
+                lines.append("- период анализа: тикер исключён из анализа "
+                             "(после фильтрации не осталось строк)")
         for kind, label in (("errors", "Ошибки"), ("warnings", "Предупреждения")):
             for item in rep[kind]:
                 lines.append(f"- {label}: [{item['code']}] {item['message']} "

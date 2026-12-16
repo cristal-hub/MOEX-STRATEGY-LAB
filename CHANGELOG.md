@@ -1,5 +1,48 @@
 # CHANGELOG
 
+## 2026-12-16 — Stage 1: период в отчёте качества данных (first/last_timestamp = null)
+
+Базовый commit: `2dd16084ab3dd5f9032e793e3684cc1ac972979a`. Минимальное
+исправление: временная политика, фильтры, детекторы, формулы, Event Study,
+MFE/MAE и границы IS/Val/OOS не изменялись; исходные CSV не изменялись.
+
+### Причина дефекта
+
+`research/data_validation.py` вычислял `tz_ok = (dtype.tz is None)` и заполнял
+`stats.first_timestamp`/`last_timestamp` только для НАИВНЫХ меток. После
+введения tz-политики загрузчика (naive → Europe/Moscow по `naive_tz_policy`,
+aware → `aware_tz_policy=convert`) все фреймы стали aware, поэтому для всех
+тикетеров поля обнулялись — при 9 087 корректных метках в каждом CSV.
+
+### Исправление
+
+- `research/data_validation.py`: `first/last_timestamp` заполняются ВСЕГДА
+  (naive и aware; при пустом фрейме — null, как раньше). Добавлены поля:
+  `timestamp_tz` — пояснение зоны (aware: фактическая зона и
+  `aware_tz_policy`; naive: интерпретация `{tz}` по `naive_tz_policy`, «не UTC»)
+  и `period_scope` — явная пометка, что период относится к ИСХОДНЫМ
+  загруженным данным до исследовательской фильтрации. `quality_markdown`:
+  строка «период исходных данных (до исследовательской фильтрации)».
+- `research/pipeline.py`: после исследовательской фильтрации каждый отчёт
+  качества дополняется `filtered_period` (rows, first/last_timestamp
+  анализируемого фрейма; тикер, исключённый из анализа — rows=0). В
+  `data_quality.md` — строка «период анализа (после исследовательской
+  фильтрации)». Исходный и отфильтрованный периоды теперь разделены явно
+  (req.7 ТЗ).
+- Тесты: `tests/test_data_quality_timestamps.py` (5 тестов) — naive (по
+  политике, не UTC), aware Europe/Moscow (+03:00), aware UTC (+00:00 как есть),
+  регрессия «корректные метки не превращаются в null» (json + md),
+  разделение raw/filtered периодов в pipeline и data_quality.json + неизменность
+  исходных CSV.
+- README: раздел «Отчёты» дополнен описанием period_scope/timestamp_tz/filtered_period.
+
+### Проверка
+
+139 passed (134 + 5 новых); полный pipeline на реальных staged CSV —
+см. TEST_REPORT.md (часть 3).
+
+---
+
 ## 2026-12-16 — Границы IS / Validation / OOS для окон результатов
 
 Базовый commit: `5a355357f9dbfee7a352d2179688c4db2724b14d`. Минимальное
