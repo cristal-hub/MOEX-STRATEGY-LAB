@@ -135,6 +135,27 @@ python run_lab.py export-glm --experiment example_volatility_focus
 python run_lab.py validate --data-dir D:\data\moex_5m
 ```
 
+### Stage 3: анализ устойчивости существующего отчёта (RESEARCH ONLY)
+
+```bash
+py -3.11 run_robustness.py --report-dir reports/f34e52ec9562
+```
+
+Читает готовый отчёт Stage 2 (`outcomes.csv`, `config_snapshot.json`,
+`run_metadata.json`, `input_hashes.json`) и оценивает устойчивость уже найденных
+событий: Moving Block Bootstrap по торговым датам (блок 5 дат, 2000 репликаций,
+seed 42), перцентильный 95% CI, двусторонний p-value из центрированного
+bootstrap-распределения, Benjamini–Hochberg FDR (0.05) по первичным OOS-группам
+на `primary_horizon`, межинструментальная и временная (IS/Validation/OOS)
+устойчивость. Pipeline повторно не запускается, исходные OHLCV не читаются,
+Stage 2 не изменяется. Результаты — в `robustness_reports/<experiment_id>/`
+(повторный запуск создаёт `<experiment_id>_r2`, `_r3`, …; явная перезапись —
+`--overwrite`). Параметры Stage 3 — в `config/robustness_settings.json`.
+Статусы (INSUFFICIENT_DATA / NOT_SIGNIFICANT / OOS_EFFECT_POSITIVE /
+OOS_EFFECT_NEGATIVE / CROSS_INSTRUMENT_INCONSISTENT / TEMPORAL_INSTABILITY) —
+исследовательские метки, НЕ торговые сигналы. Флаги: `--config`, `--output-root`,
+`--overwrite`.
+
 ## 7. Конфигурация
 
 ### config/instruments.json

@@ -1,5 +1,63 @@
 # CHANGELOG
 
+## 2026-12-16 — Stage 3: анализ статистической устойчивости событий (robustness)
+
+Базовый commit: `3df84e85d4e27733f822146073c1e247f7f6b0a2` (Stage 2 baseline
+заморожен). Новый ИНДЕПЕНДЕНТНЫЙ модуль Stage 3; Stage 2 не изменяется:
+детекторы, пороги, временная политика, IS/Validation/OOS, формулы событий и
+MFE/MAE не затронуты; существующие команды validate/analyze/export-glm
+сохранены; сетевой загрузки нет (CSV-only, RESEARCH ONLY, не торговые сигналы).
+
+### Новые файлы
+
+- `research/robustness.py` — модуль Stage 3: чтение готового отчёта Stage 2
+  (outcomes.csv — только 7 необходимых колонок из 127, config_snapshot.json,
+  run_metadata.json, input_hashes.json), study_return (up: +fwd, down: -fwd,
+  neutral: fwd, neutral отдельно), описательные метрики групп
+  ticker x event_type x direction x segment, Moving Block Bootstrap по
+  торговым датам (единица — дата Europe/Moscow, все события даты вместе,
+  блок 5 последовательных дат, выборка блоков с возвращением, обрезка до n
+  дат; только внутри сегмента группы — пересечение IS/Validation/OOS
+  невозможно по построению; IID-строчный bootstrap не используется),
+  перцентильный 95% CI, двусторонний p-value из центрированного
+  bootstrap-распределения (меньший хвост за наблюдаемым значением, add-one
+  поправка: минимальный p = 2/(B+1)), Benjamini-Hochberg FDR (q_i =
+  min_{j>=i} m*p_(j)/j), межинструментальная и временная устойчивость,
+  исследовательские статусы (INSUFFICIENT_DATA, NOT_SIGNIFICANT,
+  OOS_EFFECT_POSITIVE/NEGATIVE, CROSS_INSTRUMENT_INCONSISTENT,
+  TEMPORAL_INSTABILITY — приоритет задокументирован в _group_status).
+- `run_robustness.py` — CLI: `py -3.11 run_robustness.py --report-dir
+  reports/<id>`; вывод в robustness_reports/<id>/, при повторном запуске —
+  <id>_r2, _r3, ... (защита от перезаписи; явная --overwrite).
+- `config/robustness_settings.json` — параметры Stage 3 (bootstrap_replicates
+  2000, block_length_days 5, random_seed 42, confidence_level 0.95, fdr_level
+  0.05, min_events_for_stats 10, min_unique_dates_for_bootstrap 15,
+  primary_horizon 10).
+- `tests/test_robustness.py` — 18 тестов (детерминированность, структура
+  блоков MBB, целостность событий даты, запрет пересечения сегментов,
+  signed return, отдельный neutral, BH на известном наборе, исключение
+  недостаточных, свойства CI, симметрия p для отрицательных эффектов,
+  неизменность Stage 2, отсутствие сети/брокеров/торговых объектов, защита
+  от перезаписи, независимость тикеров, воспроизводимость отчёта).
+
+### Выходные файлы Stage 3 (robustness_reports/<id>/)
+
+robustness_report.md, robustness_by_event.csv, bootstrap_results.csv,
+fdr_results.csv, cross_instrument_stability.csv, temporal_stability.csv,
+robustness_metadata.json (версии кода/Python/numpy/pandas, seed, параметры,
+SHA256 входных файлов), warnings.md (ограничения метода, недостаточные
+группы с причинами).
+
+### Проверка
+
+168 passed (150 существующих + 18 новых), строгий режим без FutureWarning;
+запуск на отчёте Stage 2-формата и на синтетике 204 050 строк (масштаб
+двухлетнего отчёта): 22.7 c, пик RSS ~194 МБ — см. TEST_REPORT.md (часть 5).
+
+---
+
+# CHANGELOG
+
 ## 2026-12-16 — Stage 2: загрузка реальных MOEX CSV (колонка time, приоритет реальных файлов)
 
 Базовый commit: `53903cdef166c5c2c1c1edcdd03ecd089b69f4b8` (Stage 1 включён).

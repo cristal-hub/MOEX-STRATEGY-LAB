@@ -1,5 +1,91 @@
 # Итоговый отчёт о тестировании
 
+## Часть 5 — Stage 3: анализ устойчивости (актуальная поставка)
+
+**Дата:** 2026-12-16 · **База:** commit `3df84e85d4e27733f822146073c1e247f7f6b0a2`
+**Среда тестирования:** Linux x86_64, Python 3.12.16, numpy 2.1.3, pandas 2.2.3.
+**ВНИМАНИЕ:** Windows 10 / Python 3.11 не тестировались (среда разработки —
+Linux). Код написан с учётом Windows (только pathlib, явные
+encoding="utf-8" и LF-терминаторы CSV, без Unix-специфичных API), но это
+заявление о совместимости, а не о факте тестирования.
+
+### Автоматические тесты
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python -m pytest -p no:cacheprovider                          # 168 passed
+PYTHONDONTWRITEBYTECODE=1 python -m pytest -p no:cacheprovider -W error::FutureWarning  # 168 passed
+```
+
+**168 passed, 0 failed** — все 150 существующих тестов Stage 1/2 сохранены,
+добавлено 18 в `tests/test_robustness.py`. Тесты — небольшие синтетические
+данные во временных каталогах; двухлетние CSV и отчёты владельца не читаются.
+
+Покрытие обязательных пунктов ТЗ (§12):
+1. детерминированность bootstrap при одном seed — `test_bootstrap_deterministic_same_seed`;
+2. корректность MBB на данных известной структуры — `test_mbb_blocks_consecutive_and_dates_intact`, `test_mbb_known_structure_constant_dates`;
+3. события одной даты не перемешиваются — `test_mbb_blocks_consecutive_and_dates_intact` (построчная реконструкция репликации);
+4. запрет пересечения IS/Validation/OOS — `test_bootstrap_does_not_cross_segment_boundaries`;
+5. signed return up/down — `test_signed_returns_up_down_neutral`;
+6. отдельный neutral (без continuation/reversal) — `test_neutral_separate_no_continuation_rates`;
+7. BH FDR на известном наборе p-values — `test_bh_fdr_known_values` (классический набор, ручные случаи, монотонность, отсечка до 1);
+8. исключение недостаточных групп — `test_insufficient_groups_excluded_from_family` (причина в warnings.md, без IID-замены);
+9. корректность CI — `test_confidence_interval_properties` (вырожденный случай, покрытие уровня ~95%);
+10. outcomes.csv не изменяется — `test_stage2_files_unchanged`;
+11. файлы Stage 2 не изменяются — `test_stage2_files_unchanged` (SHA256 всех 4 входов до/после);
+12. без сети/брокеров/торговых объектов — `test_no_network_broker_trading_objects` (скан запрещённых токенов, отсутствие импорта pipeline/загрузки OHLCV, чистый sys.modules);
+13. повторный запуск не перезаписывает — `test_rerun_does_not_overwrite` (<id>_r2, _r3; первый каталог побайтно не тронут);
+14. независимость тикеров — `test_per_ticker_independence`;
+15. воспроизводимость отчёта — `test_report_reproducible` (7 файлов побайтно; metadata — без generated_utc/runtime_seconds/output_dir/notices).
+
+Дополнительно: контракт конфигурации Stage 3, обязательный состав отчёта
+(8 файлов), ошибка при отсутствии файлов Stage 2, регрессия p-value для
+отрицательных эффектов.
+
+### Найденная и исправленная ошибка в ходе разработки
+
+Первая версия формулы двустороннего p-value считала оба хвоста относительно
+r_hat со знаком — для заведомо значимых ОТРИЦАТЕЛЬНЫХ эффектов выдавала
+p=1.0. Исправлено: меньший хвост центрированного распределения за
+наблюдаемым значением, p = min(1, 2*(1+tail)/(B+1)); добавлен регрессионный
+тест `test_pvalue_symmetric_for_negative_effects`.
+
+### Запуск на отчёте Stage 2-формата (без двухлетнего анализа)
+
+CLI `run_robustness.py --report-dir <отчёт>` выполнен на (а) локальном
+отчёте Stage 2-формата на 2 месяцах данных: все 65 OOS-групп законно
+INSUFFICIENT_DATA (OOS содержит 4–9 уникальных дат < 15) — деградация
+корректная, IID-замены нет, причины в warnings.md; (б) синтетическом отчёте
+масштаба двухлетнего Stage 2.
+
+### Производительность (синтетика 204 050 строк × 127 колонок, масштаб Stage 2)
+
+| Метрика | Значение |
+|---|---|
+| Чтение | один раз, только 7 необходимых колонок (usecols) |
+| Wall time | 22.7 c (55 групп × 2000 MBB-репликаций, включая старт Python) |
+| Пик RSS | ~194 МБ |
+| Результат | 55 групп в семействе FDR, 39 прошли, 0 недостаточных |
+
+### Проверки корректности на известной структуре эффектов
+
+Синтетический отчёт с заложенными эффектами: significant positive →
+OOS_EFFECT_POSITIVE; significant negative → OOS_EFFECT_NEGATIVE; эффект,
+меняющий знак IS/Val → OOS: TEMPORAL_INSTABILITY; эффект разных знаков на
+инструментах → CROSS_INSTRUMENT_INCONSISTENT (все 5 тикеров группы помечены);
+слабый эффект → NOT_SIGNIFICANT. Направление/знаки воспроизведены
+корректно; инструменты не объединялись.
+
+### Ограничения
+
+- Windows/Python 3.11 не тестировались (см. шапку части 5).
+- Перцентильный CI без BCa-поправки; p гранулированы 2/(B+1) = 0.000999.
+- MBB по датам с событиями: даты без событий не входят в последовательность.
+- Двухлетний прогон владельца не запускался: Stage 3 запускается владельцем
+  на reports/f34e52ec9562 после установки.
+
+---
+
+
 ## Часть 4 — Stage 2: загрузка реальных MOEX CSV (актуальная поставка)
 
 **Дата:** 2026-12-16 · **База:** commit `53903cdef166c5c2c1c1edcdd03ecd089b69f4b8`

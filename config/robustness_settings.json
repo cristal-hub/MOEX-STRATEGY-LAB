@@ -1,0 +1,11 @@
+{
+  "_comment": "Stage 3 (robustness): параметры статистического анализа устойчивости событий Stage 2. RESEARCH ONLY — не пороги детекторов и не торговые параметры.",
+  "bootstrap_replicates": 2000,
+  "block_length_days": 5,
+  "random_seed": 42,
+  "confidence_level": 0.95,
+  "fdr_level": 0.05,
+  "min_events_for_stats": 10,
+  "min_unique_dates_for_bootstrap": 15,
+  "primary_horizon": 10
+}
