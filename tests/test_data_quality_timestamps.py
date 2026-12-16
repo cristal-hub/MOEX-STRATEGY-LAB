@@ -79,7 +79,6 @@ def test_raw_and_filtered_periods_are_separate(tmp_path):
     # Создаём входные CSV отдельно от запуска pipeline, чтобы снять SHA256
     # ДО анализа и действительно проверить, что pipeline их не меняет.
     import sys
-    from test_segment_boundaries import _mini_pipeline
     from research.config import load_instruments, load_research_settings
     from research.pipeline import run_pipeline
 
