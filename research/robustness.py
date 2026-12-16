@@ -18,19 +18,37 @@ run_metadata.json, input_hashes.json) и оценивает устойчивос
    объединяются: каждый тикер — отдельная единица анализа.
 4. Неопределённость: Moving Block Bootstrap (MBB) по торговым датам
    (Europe/Moscow дата события):
-     * временная последовательность группы — хронологически
-       отсортированные уникальные даты с событиями этой группы;
-     * блок — block_length_days последовательных элементов этой
-       последовательности; число блоков на репликацию b = ceil(n_dates / L);
-     * старты блоков выбираются равномерно с возвращением из
-       1..n_dates-L+1; выбранная последовательность дат обрезается до
-       n_dates (стандартный MBB);
+     * для каждого ticker x segment строится ПОЛНЫЙ хронологический
+       торговый календарь: ВСЕ даты, встречающиеся в строках outcomes.csv
+       этого тикера и сегмента (любые event_type/direction, включая события
+       с неполным окном); календарь строится отдельно по каждому сегменту,
+       пересечение IS/Validation/OOS невозможно по построению;
+     * per_date исследуемой группы строится ПО ЭТОМУ КАЛЕНДАРЮ: дата с
+       событиями группы — массив study_return; дата без событий группы —
+       ПУСТОЙ массив; даты без событий группы не удаляются из
+       последовательности — соседство дат в блоках отражает реальный
+       торговый календарь тикера, а не соседство дат событий конкретного
+       event_type/direction;
+     * блок — block_length_days последовательных ЭЛЕМЕНТОВ КАЛЕНДАРЯ
+       (= block_length_days последовательных торговых дат); число блоков
+       на репликацию b = ceil(n_calendar / L); старты блоков выбираются
+       равномерно с возвращением из 0..n_calendar-L; выбранная
+       последовательность дат обрезается до n_calendar (стандартный MBB);
      * ВСЕ события выбранной даты переносятся вместе; события одной даты
        не перемешиваются независимо;
+     * среднее репликации — по фактически выбранным событиям группы:
+       пустые даты не входят ни в числитель, ни в знаменатель;
+     * если репликация не содержит ни одного события группы (все её даты
+       пусты), она НЕ даёт оценки: такая репликация исключается из
+       CI/p-value и учитывается явно в столбцах replicates_empty /
+       replicates_used bootstrap_results.csv — скрытых NaN нет; если все
+       репликации пусты, CI и p-value = NaN и причина фиксируется;
      * bootstrap выполняется отдельно по каждому тикеру и группе и только
-       внутри сегмента группы -> пересечение границ IS/Validation/OOS
-       невозможно по построению;
+       внутри сегмента группы;
      * IID-bootstrap по строкам не используется.
+     Ограничение: outcomes.csv содержит только даты с детекциями — дни
+     тикера без каких-либо событий не наблюдаются из файла и в календарь
+     не входят (фиксируется в warnings.md).
 5. CI 95%: перцентильный метод по репликациям
    [Q_0.025(r), Q_0.975(r)] (без поправки на смещение — ограничение).
 6. p-value: из центрированного bootstrap-распределения.
@@ -48,6 +66,13 @@ run_metadata.json, input_hashes.json) и оценивает устойчивос
    ДОПУСТИМЫХ (достаточных) первичных OOS-групп на H10;
    q_i = min_{j>=i} ( m * p_(j) / j ) по возрастанию p, обрезается до 1.
    Недостаточные группы в семейство не включаются (причина — в warnings).
+   Гарантия BH FDR (контроль ожидаемой доли ложных открытий) действует
+   при стандартных предположениях независимости гипотез или их
+   положительной зависимости (PRDS, Benjamini-Yekutieli). Зависимость
+   между событиями (перекрывающиеся даты/горизонты) и отрицательная
+   зависимость могут эти предположения нарушать; при произвольной
+   зависимости FDR не гарантируется — используется лишь как приближённая
+   поправка (ограничение фиксируется в отчёте и warnings).
 8. Статусы (не торговые сигналы): INSUFFICIENT_DATA, NOT_SIGNIFICANT,
    OOS_EFFECT_POSITIVE, OOS_EFFECT_NEGATIVE, CROSS_INSTRUMENT_INCONSISTENT,
    TEMPORAL_INSTABILITY. Приоритет присвоения задокументирован в
@@ -70,7 +95,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
-STAGE3_VERSION = "stage3-1.0.0"
+STAGE3_VERSION = "stage3-1.1.0"
 LAB_ROOT = Path(__file__).resolve().parent.parent
 
 REQUIRED_INPUT_FILES = ["outcomes.csv", "config_snapshot.json",
@@ -80,7 +105,7 @@ PRIMARY_SEGMENT = "oos"
 DIRECTIONAL = ("up", "down")
 ALL_DIRECTIONS = ("up", "down", "neutral")
 # Подписи методов для bootstrap_results.csv (фиксируются в отчёте).
-MBB_METHOD = "moving_block_bootstrap_dates"
+MBB_METHOD = "moving_block_bootstrap_full_calendar_dates"
 CI_METHOD = "percentile"
 PVALUE_METHOD = "centered_shift_add_one_two_sided"
 
@@ -207,6 +232,11 @@ def load_stage2_inputs(report_dir: Path, cfg: Dict[str, Any]) -> Tuple[pd.DataFr
         ts = ts.dt.tz_convert("Europe/Moscow")
     events["timestamp"] = ts
     events["trade_date"] = ts.dt.date
+    bad_ts = events["trade_date"].isna()
+    if int(bad_ts.sum()):
+        horizon_notes.append(
+            f"строк с нечитаемым timestamp отброшено: {int(bad_ts.sum())}")
+        events = events[~bad_ts]
     events["segment"] = events["segment"].str.strip().str.lower()
     events["direction"] = events["direction"].str.strip().str.lower()
     events["ticker"] = events["ticker"].str.strip().str.upper()
@@ -282,25 +312,75 @@ def sufficiency(n_events: int, n_dates: int, cfg: Dict[str, Any]) -> Optional[st
     return None
 
 
+# --------------------------------------- полный торговый календарь тикера
+
+def build_segment_calendars(events: pd.DataFrame) -> Tuple[Dict[Tuple[str, str], List[Any]], List[str]]:
+    """Полный хронологический торговый календарь для каждого ticker x segment.
+
+    Календарь строится ИЗ ВСЕХ строк outcomes.csv тикера и сегмента (любые
+    event_type/direction, включая события с неполным окном) — а не только
+    из дат конкретной исследуемой группы. Даты без событий группы остаются
+    в календаре пустыми элементами. Календарь отдельный для каждого
+    сегмента — пересечение IS/Validation/OOS при bootstrap невозможно.
+
+    Ограничение (фиксируется в warnings.md): outcomes.csv содержит только
+    даты с детекциями; дни тикера без каких-либо событий не наблюдаются.
+    """
+    notes: List[str] = []
+    calendars: Dict[Tuple[str, str], List[Any]] = {}
+    for (ticker, segment), grp in events.groupby(["ticker", "segment"]):
+        dates = sorted(grp["trade_date"].unique())
+        calendars[(ticker, segment)] = dates
+    return calendars, notes
+
+
+def per_date_for_group(calendar: List[Any], group_sub: pd.DataFrame) -> Dict[Any, np.ndarray]:
+    """per_date группы на полном календаре тикера x сегмента.
+
+    Возвращает {дата: массив study_return} в хронологическом порядке
+    календаря; дата без событий группы — пустой массив (np.empty(0)).
+    Все события даты остаются в одном массиве (единица ресэмплинга — дата).
+    """
+    per_date = {d: np.empty(0, dtype=float) for d in calendar}
+    for d, g in group_sub.groupby("trade_date", sort=True):
+        if d not in per_date:
+            raise RobustnessError(
+                f"дата {d} событий группы отсутствует в календаре "
+                f"тикера/сегмента — нарушен инвариант построения календаря")
+        per_date[d] = g["study_return"].to_numpy(dtype=float)
+    return per_date
+
+
 # ------------------------------------------------- Moving Block Bootstrap
 
 def mbb_bootstrap_means(per_date: Dict[Any, np.ndarray], block_length: int,
                         n_replicates: int, rng: np.random.Generator,
                         return_indices: bool = False):
-    """MBB по датам: средние репликаций (и выбранные индексы дат, опционально).
+    """MBB по ПОЛНОМУ торговому календарю: средние репликаций.
 
-    per_date — {дата: массив study_return всех событий даты} в
-    хронологическом порядке ключей. Блоки — block_length подряд идущих
-    элементов; выборка с возвращением; обрезка до n дат. Все события даты
-    переносятся вместе (единица ресэмплинга — дата, не строка).
+    per_date — {дата календаря: массив study_return событий даты} в
+    хронологическом порядке; даты без событий группы — ПУСТОЙ массив и
+    НЕ удаляются из последовательности. Блок — block_length подряд идущих
+    элементов календаря (= block_length последовательных торговых дат);
+    выборка блоков с возвращением; выбранная последовательность обрезается
+    до n элементов календаря. Все события даты переносятся вместе
+    (единица ресэмплинга — дата, не строка).
+
+    Среднее репликации считается только по фактически выбранным событиям:
+    пустые даты не входят ни в числитель, ни в знаменатель. Репликация без
+    единого события группы даёт NaN (обнаруживается вызывающим кодом через
+    np.isfinite и учитывается явно как replicates_empty — скрытых ошибок
+    нет; NaN-значения в middle-распределении не участвуют в CI/p-value).
     """
     dates = list(per_date.keys())
     n = len(dates)
     if n < block_length:
         raise RobustnessError(
-            f"MBB невозможен: дат ({n}) меньше длины блока ({block_length})")
+            f"MBB невозможен: дат календаря ({n}) меньше длины блока "
+            f"({block_length})")
     counts = np.array([len(v) for v in per_date.values()], dtype=np.int64)
-    values = np.concatenate([np.asarray(v, dtype=float) for v in per_date.values()])
+    values = np.concatenate([np.asarray(v, dtype=float)
+                             for v in per_date.values()])
     offsets = np.concatenate(([0], np.cumsum(counts)))
     n_blocks = int(math.ceil(n / block_length))
     starts = rng.integers(0, n - block_length + 1, size=(n_replicates, n_blocks))
@@ -308,15 +388,20 @@ def mbb_bootstrap_means(per_date: Dict[Any, np.ndarray], block_length: int,
     means = np.empty(n_replicates, dtype=float)
     picked_all: List[np.ndarray] = []
     for i in range(n_replicates):
-        s = starts[i]
-        idx = np.concatenate([s[b] + arange_block
-                              for b in range(n_blocks)])[:n]
+        # индексы дат репликации: блоки из n_blocks последовательных
+        # элементов ПОЛНОГО календаря, обрезка до n (стандартный MBB)
+        idx = (starts[i][:, None] + arange_block[None, :]).ravel()[:n]
         lens = counts[idx]
         total = int(lens.sum())
-        bases = np.repeat(offsets[idx] - np.concatenate(
-            ([0], np.cumsum(lens)[:-1])), lens)
-        vals = values[bases + np.arange(total)]
-        means[i] = float(vals.mean()) if total else float("nan")
+        if total == 0:
+            # репликация не содержит ни одного события группы:
+            # явная пометка NaN, исключается из CI/p-value вызывающим кодом
+            means[i] = float("nan")
+        else:
+            bases = np.repeat(offsets[idx] - np.concatenate(
+                ([0], np.cumsum(lens)[:-1])), lens)
+            vals = values[bases + np.arange(total)]
+            means[i] = float(vals.mean())
         if return_indices:
             picked_all.append(idx)
     return (means, picked_all) if return_indices else means
@@ -353,16 +438,32 @@ def percentile_ci(replicate_means: np.ndarray, confidence_level: float) -> Tuple
 
 def bootstrap_group(per_date: Dict[Any, np.ndarray], observed_mean: float,
                     cfg: Dict[str, Any], group_ordinal: int) -> Dict[str, Any]:
-    """Полный bootstrap одной группы: детерминированный seed [seed, ordinal]."""
+    """Полный bootstrap одной группы: детерминированный seed [seed, ordinal].
+
+    per_date — по полному календарю тикера x сегмента (пустые даты —
+    np.empty(0)). Репликации без событий группы исключаются из CI/p-value
+    и учитываются явно: replicates_used / replicates_empty (скрытых NaN
+    нет). Если все репликации пусты — ci/p = NaN (случай фиксируется).
+    """
     rng = np.random.default_rng([cfg["random_seed"], group_ordinal])
     reps = mbb_bootstrap_means(per_date, cfg["block_length_days"],
                                cfg["bootstrap_replicates"], rng)
-    ci_low, ci_high = percentile_ci(reps, cfg["confidence_level"])
+    finite = np.isfinite(reps)
+    reps_used = reps[finite]
+    n_empty = int((~finite).sum())
+    if len(reps_used):
+        ci_low, ci_high = percentile_ci(reps_used, cfg["confidence_level"])
+        p_value = bootstrap_pvalue(reps_used, observed_mean)
+    else:
+        ci_low = ci_high = p_value = float("nan")
     return {
         "ci_low": ci_low,
         "ci_high": ci_high,
-        "p_value": bootstrap_pvalue(reps, observed_mean),
+        "p_value": p_value,
         "replicates": int(cfg["bootstrap_replicates"]),
+        "replicates_used": int(len(reps_used)),
+        "replicates_empty": n_empty,
+        "calendar_dates": int(len(per_date)),
         "block_length_days": int(cfg["block_length_days"]),
         "random_seed": int(cfg["random_seed"]),
         "replicate_means": reps,
@@ -465,11 +566,15 @@ def analyze_report(report_dir: Path, cfg: Optional[Dict[str, Any]] = None,
     by_event = pd.DataFrame(rows)
 
     # --------------------------------- bootstrap: только первичные OOS-группы
+    # полный торговый календарь ticker x segment — из ВСЕХ строк outcomes.csv
+    # (любые event_type/direction, включая неполные окна); даты без событий
+    # группы остаются в календаре пустыми элементами
+    calendars, calendar_notes = build_segment_calendars(events)
+    warnings_lines.extend(calendar_notes)
     oos = by_event[by_event["segment"] == PRIMARY_SEGMENT].copy()
     oos = oos.sort_values(["ticker", "event_type", "direction"]).reset_index(drop=True)
     bootstrap_rows: List[Dict[str, Any]] = []
     for ordinal, row in oos.iterrows():
-        key = (row["ticker"], row["event_type"], row["direction"])
         sub = complete[(complete["ticker"] == row["ticker"])
                        & (complete["event_type"] == row["event_type"])
                        & (complete["direction"] == row["direction"])
@@ -483,13 +588,15 @@ def analyze_report(report_dir: Path, cfg: Optional[Dict[str, Any]] = None,
                 "ci_low": float("nan"), "ci_high": float("nan"),
                 "confidence_level": cfg["confidence_level"],
                 "p_value": float("nan"),
-                "replicates": 0, "block_length_days": cfg["block_length_days"],
+                "replicates": 0, "replicates_used": 0, "replicates_empty": 0,
+                "calendar_dates": 0,
+                "block_length_days": cfg["block_length_days"],
                 "random_seed": cfg["random_seed"],
                 "sufficiency_status": "INSUFFICIENT_DATA", "exclusion_reason": row["exclusion_reason"],
             })
             continue
-        per_date = {d: g["study_return"].to_numpy(dtype=float)
-                    for d, g in sub.groupby("trade_date", sort=True)}
+        per_date = per_date_for_group(
+            calendars[(row["ticker"], PRIMARY_SEGMENT)], sub)
         bs = bootstrap_group(per_date, row["mean_study_return"], cfg, ordinal)
         bootstrap_rows.append({
             "ticker": row["ticker"], "event_type": row["event_type"],
@@ -500,6 +607,9 @@ def analyze_report(report_dir: Path, cfg: Optional[Dict[str, Any]] = None,
             "confidence_level": cfg["confidence_level"],
             "p_value": bs["p_value"],
             "replicates": bs["replicates"],
+            "replicates_used": bs["replicates_used"],
+            "replicates_empty": bs["replicates_empty"],
+            "calendar_dates": bs["calendar_dates"],
             "block_length_days": bs["block_length_days"],
             "random_seed": bs["random_seed"],
             "sufficiency_status": "OK", "exclusion_reason": "",
@@ -508,7 +618,8 @@ def analyze_report(report_dir: Path, cfg: Optional[Dict[str, Any]] = None,
     bootstrap_df = pd.DataFrame(bootstrap_rows, columns=[
         "ticker", "event_type", "direction", "segment", "n_events", "n_dates",
         "mean_study_return", "ci_low", "ci_high", "confidence_level",
-        "p_value", "replicates", "block_length_days", "random_seed",
+        "p_value", "replicates", "replicates_used", "replicates_empty",
+        "calendar_dates", "block_length_days", "random_seed",
         "sufficiency_status", "exclusion_reason"])
     # bootstrap-поля переносятся в by_event для первичных OOS-строк
     # (iterrows возвращает копию строки, поэтому переносим через merge)
@@ -788,24 +899,42 @@ def _write_outputs(target: Path, cfg: Dict[str, Any], meta: Dict[str, Any],
                 f"{r['exclusion_reason']} — статистика не рассчитана, "
                 f"IID-замена не использовалась")
         warnings_md.append("")
+    n_empty_total = int(pd.to_numeric(bootstrap_df["replicates_empty"],
+                                      errors="coerce").fillna(0).sum())
     warnings_md += [
         "## Ограничения метода",
         "",
+        f"- Торговый календарь MBB: для каждого ticker x segment — ВСЕ даты "
+        f"строк outcomes.csv (любые event_type/direction, включая неполные "
+        f"окна); даты без событий группы остаются в последовательности "
+        f"пустыми элементами; блок {cfg['block_length_days']} "
+        f"последовательных торговых дат календаря; события одной даты "
+        f"переносятся вместе; календарь отдельный по сегментам — пересечение "
+        f"IS/Validation/OOS невозможно. Дни тикера без каких-либо детекций "
+        f"не наблюдаются из outcomes.csv и в календарь не входят.",
+        f"- Репликации без событий группы (все выбранные даты пусты) не дают "
+        f"оценки: исключаются из CI/p-value и учитываются явно в "
+        f"replicates_empty / replicates_used bootstrap_results.csv "
+        f"(всего пустых репликаций: {n_empty_total}); если все репликации "
+        f"группы пусты, её CI и p-value = NaN.",
         f"- CI — перцентильный (без поправки на смещение и ускорение); "
         f"уровень {cfg['confidence_level']}.",
         f"- p-value из центрированного bootstrap-распределения, схема add-one: "
         f"минимальный двусторонний p = 2/(B+1) = "
         f"{2.0 / (cfg['bootstrap_replicates'] + 1):.6f} при B="
         f"{cfg['bootstrap_replicates']}; p не бывает нулевым.",
-        f"- MBB по торговым датам: последовательность — только даты с событиями "
-        f"группы; блок {cfg['block_length_days']} дат; события одной даты "
-        f"переносятся вместе; пересечение IS/Validation/OOS невозможно "
-        f"(ресэмплинг внутри сегмента группы).",
         f"- Достаточность: >= {cfg['min_events_for_stats']} полных событий и "
-        f">= {cfg['min_unique_dates_for_bootstrap']} уникальных дат "
-        f"(>= 3 длин блока); иначе INSUFFICIENT_DATA без IID-замены.",
+        f">= {cfg['min_unique_dates_for_bootstrap']} уникальных дат событий "
+        f"группы (>= 3 длин блока); иначе INSUFFICIENT_DATA без IID-замены.",
         "- BH FDR по всем допустимым первичным OOS-группам; IS/Validation "
         "не используются для сокращения семейства.",
+        "- Оговорка о FDR: контроль Benjamini-Hochberg (ожидаемая доля "
+        "ложных открытий) действует при стандартных предположениях "
+        "независимости гипотез или их положительной зависимости (PRDS). "
+        "Зависимость между событиями и пересекающиеся горизонты могут "
+        "нарушать эти предположения; при произвольной зависимости FDR НЕ "
+        "гарантируется — q-values следует рассматривать как приближённую "
+        "поправку, а не гарантированный контроль.",
         "- Описательные сравнения IS/Validation/OOS — диагностика, не отбор "
         "параметров. Статусы — исследовательские, не торговые сигналы.",
         "- Stage 2 не изменялся; pipeline повторно не запускался; сетевых "
@@ -849,9 +978,17 @@ def _write_outputs(target: Path, cfg: Dict[str, Any], meta: Dict[str, Any],
             f"| {r['status']} |")
     parts += [
         "",
-        "Метод: MBB по датам (единица — торговая дата Europe/Moscow; все события "
-        "даты вместе); CI — перцентильный; p — из центрированного "
-        "bootstrap-распределения с add-one поправкой (минимальный p = "
+        "Метод: MBB по ПОЛНОМУ торговому календарю тикера x сегмента "
+        "(все даты строк outcomes.csv; даты без событий группы остаются "
+        "в последовательности пустыми элементами; блок "
+        f"{cfg['block_length_days']} последовательных торговых дат; все "
+        "события даты вместе; календарь отдельный по сегментам — "
+        "пересечение IS/Validation/OOS невозможно); среднее репликации — "
+        "только по выбранным событиям (пустые даты не входят в числитель и "
+        "знаменатель; репликации без событий исключаются и учитываются в "
+        f"replicates_empty/replicates_used, всего пустых: {n_empty_total}); "
+        "CI — перцентильный; p — из центрированного bootstrap-распределения "
+        "с add-one поправкой (минимальный p = "
         f"{2.0 / (cfg['bootstrap_replicates'] + 1):.6f}); BH FDR по "
         f"{n_family} допустимым группам.",
         "",
@@ -897,10 +1034,16 @@ def _write_outputs(target: Path, cfg: Dict[str, Any], meta: Dict[str, Any],
         "статистической значимости не доказывает отсутствие эффекта.",
         "- CI перцентильный (без BCa); p-value гранулированы величиной "
         f"2/(B+1)={2.0 / (cfg['bootstrap_replicates'] + 1):.6f}.",
-        "- MBB предполагает слабую зависимость за пределами блока "
-        f"{cfg['block_length_days']} торговых дат; даты без событий не входят "
-        "в последовательность.",
-        "- Множественные проверки: BH контролирует FDR, не FWER.",
+        f"- MBB по полному календарю тикера x сегмента предполагает слабую "
+        f"зависимость за пределами блока {cfg['block_length_days']} торговых "
+        f"дат; дни без каких-либо детекций не наблюдаются из outcomes.csv "
+        f"и не входят в календарь.",
+        "- Оговорка о FDR: Benjamini-Hochberg контролирует ожидаемую долю "
+        "ложных открытий при стандартных предположениях независимости "
+        "гипотез или их положительной зависимости (PRDS). Зависимость "
+        "между событиями и пересекающиеся горизонты могут нарушать эти "
+        "предположения; при произвольной зависимости FDR НЕ гарантирован — "
+        "q-values являются приближённой поправкой, а не гарантией.",
         "- IS/Validation использованы только описательно; пороги и детекторы "
         "Stage 2 не изменялись.",
         "",
@@ -908,7 +1051,8 @@ def _write_outputs(target: Path, cfg: Dict[str, Any], meta: Dict[str, Any],
         "",
         "- robustness_by_event.csv — все группы (все сегменты) с описательными "
         "метриками, bootstrap-полями (OOS) и статусами;",
-        "- bootstrap_results.csv — CI, p-value, репликации, параметры;",
+        "- bootstrap_results.csv — CI, p-value, репликации (включая "
+        "replicates_used/replicates_empty и calendar_dates), параметры;",
         "- fdr_results.csv — raw p и BH q (включая исключённые группы);",
         "- cross_instrument_stability.csv, temporal_stability.csv;",
         "- robustness_metadata.json — версии, параметры, seed, SHA256 входов;",

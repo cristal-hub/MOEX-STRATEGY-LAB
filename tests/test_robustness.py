@@ -482,3 +482,192 @@ def test_missing_report_files_raise(tmp_path):
     (report / "outcomes.csv").unlink()
     with pytest.raises(robustness.RobustnessError, match="нет файлов отчёта"):
         robustness.load_stage2_inputs(report, _cfg())
+
+
+# ============ v1.1.0: MBB на ПОЛНОМ торговом календаре ticker x segment ====
+
+_D = [pd.Timestamp("2025-01-06").date() + pd.Timedelta(days=i) for i in range(24)]
+
+
+def _ev(ticker: str, segment: str, day: int, study: float,
+        event_type: str = "impulse_up") -> dict:
+    """Строка events-DataFrame с уже посчитанными study_return/trade_date."""
+    return {"ticker": ticker, "segment": segment, "event_type": event_type,
+            "direction": "up" if study is not None else "up",
+            "trade_date": _D[day], "study_return": study}
+
+
+def _calendar_events():
+    """Мини-набор строк outcomes: календарь тикера = объединение дат ЛЮБЫХ событий.
+
+    AAA/oos: impulse_up — дни 2 и 4; volatility_squeeze (нейтрал) — день 7;
+    неполное окно (другой тип) — день 9. AAA/is — день 0. BBB/oos — день 2.
+    """
+    rows = [
+        _ev("AAA", "oos", 2, 0.010, "impulse_up"),
+        _ev("AAA", "oos", 4, -0.005, "impulse_up"),
+        _ev("AAA", "oos", 7, 0.003, "volatility_squeeze"),
+        _ev("AAA", "oos", 9, None, "high_relative_volume"),  # неполное окно
+        _ev("AAA", "is", 0, 0.002, "impulse_up"),
+        _ev("BBB", "oos", 2, 0.007, "impulse_up"),
+    ]
+    return pd.DataFrame(rows)
+
+
+def test_calendar_built_from_all_rows_and_segments():
+    """Календарь тикера/сегмента — объединение дат ВСЕХ строк, по сегментам отдельно."""
+    events = _calendar_events()
+    calendars, notes = robustness.build_segment_calendars(events)
+    assert notes == []
+    assert calendars[("AAA", "oos")] == [_D[2], _D[4], _D[7], _D[9]]
+    assert calendars[("AAA", "is")] == [_D[0]]
+    assert calendars[("BBB", "oos")] == [_D[2]]
+    # сегменты не смешиваются: календарь oos не содержит дат is и наоборот
+    assert _D[0] not in calendars[("AAA", "oos")]
+    assert _D[2] not in calendars[("AAA", "is")]
+    # дат конкретной группы в календаре больше, чем дат её событий
+    assert len(calendars[("AAA", "oos")]) == 4
+
+
+def test_per_date_keeps_dates_missing_for_group():
+    """Даты без событий группы остаются в per_date как ПУСТЫЕ массивы."""
+    events = _calendar_events()
+    calendars, _ = robustness.build_segment_calendars(events)
+    group = events[(events["ticker"] == "AAA")
+                   & (events["event_type"] == "impulse_up")
+                   & (events["segment"] == "oos")]
+    per_date = robustness.per_date_for_group(calendars[("AAA", "oos")], group)
+    # хронологический порядок календаря сохранён
+    assert list(per_date.keys()) == calendars[("AAA", "oos")]
+    assert np.array_equal(per_date[_D[2]], [0.010])
+    assert np.array_equal(per_date[_D[4]], [-0.005])
+    # день 7 (другое событие) и день 9 (неполное окно) — пустые, но ПРИСУТСТВУЮТ
+    assert per_date[_D[7]].size == 0
+    assert per_date[_D[9]].size == 0
+    assert set(per_date) == {d for d in per_date if True}  # 4 даты календаря
+    assert len(per_date) == 4
+
+
+def test_mbb_blocks_consecutive_on_full_calendar_with_empties():
+    """Блоки = последовательные элементы ПОЛНОГО календаря; пустые даты не теряются."""
+    events = _calendar_events()
+    calendars, _ = robustness.build_segment_calendars(events)
+    group = events[(events["ticker"] == "AAA")
+                   & (events["event_type"] == "impulse_up")
+                   & (events["segment"] == "oos")]
+    # расширенный календарь на 24 даты: события группы только на 2
+    calendar24 = _D
+    per_date = robustness.per_date_for_group(calendar24, group)
+    assert len(per_date) == 24
+    assert sum(a.size for a in per_date.values()) == 2
+    means, picked = robustness.mbb_bootstrap_means(
+        per_date, 5, 60, np.random.default_rng([42, 0]), return_indices=True)
+    block = 5
+    n_blocks = int(np.ceil(24 / block))
+    empty_picks = 0
+    for rep_i, idx in enumerate(picked):
+        assert idx.min() >= 0 and idx.max() < 24
+        assert len(idx) == 24
+        starts = idx[: (n_blocks - 1) * block].reshape(n_blocks - 1, block)
+        assert np.all(starts[:, :-1] + 1 == starts[:, 1:])  # непрерывность в блоке
+        tail = idx[(n_blocks - 1) * block:]
+        assert np.all(np.diff(tail) == 1)                   # обрезанный блок тоже непрерывен
+        # пустые даты календаря реально попадают в выборку
+        empty_picks += sum(1 for i in idx if per_date[_D[int(i)]].size == 0)
+        # среднее репликации — независимый пересчёт по выбранным событиям
+        manual = np.concatenate([per_date[_D[int(i)]] for i in idx])
+        if manual.size:
+            assert np.isclose(means[rep_i], manual.mean())
+        else:
+            assert np.isnan(means[rep_i])
+    assert empty_picks > 0  # пустые даты не выброшены из последовательности
+
+
+def test_replicate_mean_over_selected_events_only():
+    """Пустые даты не входят в знаменатель: mean репликации = mean выбранных событий."""
+    # все события группы +0.01; если бы пустые даты считались нулями,
+    # репликация с числом дат > числа событий дала бы среднее < 0.01
+    calendar = _D[:20]
+    per_date = {d: np.empty(0, dtype=float) for d in calendar}
+    per_date[calendar[3]] = np.full(1, 0.01)   # 1 событие
+    per_date[calendar[10]] = np.full(3, 0.01)  # 3 события
+    means = robustness.mbb_bootstrap_means(
+        per_date, 5, 40, np.random.default_rng([42, 1]))
+    finite = means[np.isfinite(means)]
+    assert finite.size > 0
+    assert np.allclose(finite, 0.01)  # знаменатель — только выбранные события
+
+
+def test_empty_replicate_handled_explicitly():
+    """Репликация без событий: явный учёт (replicates_empty), без скрытых NaN/ошибок."""
+    calendar = _D[:6]
+    per_date = {d: np.empty(0, dtype=float) for d in calendar}
+    per_date[calendar[0]] = np.array([0.02])  # единственное событие на дате 0
+    cfg = _cfg(bootstrap_replicates=50)
+    bs = robustness.bootstrap_group(per_date, 0.02, cfg, 0)
+    assert 1 <= bs["replicates_empty"] <= 49      # оба случая встречаются детерминированно
+    assert bs["replicates_used"] == 50 - bs["replicates_empty"]
+    assert int(np.isnan(bs["replicate_means"]).sum()) == bs["replicates_empty"]
+    # непустые репликации: среднее ровно по единственному событию
+    finite_means = bs["replicate_means"][np.isfinite(bs["replicate_means"])]
+    assert np.allclose(finite_means, 0.02)
+    # CI/p по непустым репликациям, без NaN; все непустые средние = 0.02,
+    # центрированное распределение вырождено -> минимальный p = 2/(used+1)
+    assert bs["ci_low"] == pytest.approx(0.02)
+    assert bs["ci_high"] == pytest.approx(0.02)
+    assert bs["p_value"] == pytest.approx(2.0 / (bs["replicates_used"] + 1))
+    assert np.isfinite(bs["p_value"])
+    assert bs["calendar_dates"] == 6
+
+
+def test_all_empty_replicates_no_silent_error():
+    """Календарь без событий группы: все репликации пусты -> явный NaN, без исключения."""
+    calendar = _D[:10]
+    per_date = {d: np.empty(0, dtype=float) for d in calendar}
+    means = robustness.mbb_bootstrap_means(
+        per_date, 5, 30, np.random.default_rng([42, 0]))
+    assert np.isnan(means).all()
+    bs = robustness.bootstrap_group(per_date, float("nan"), _cfg(), 0)
+    assert bs["replicates_used"] == 0
+    assert bs["replicates_empty"] == bs["replicates"] == 2000
+    assert np.isnan(bs["ci_low"]) and np.isnan(bs["ci_high"]) and np.isnan(bs["p_value"])
+
+
+def test_bootstrap_deterministic_full_calendar():
+    """Детерминированность MBB на календаре с пустыми датами при одном seed."""
+    events = _calendar_events()
+    calendars, _ = robustness.build_segment_calendars(events)
+    group = events[(events["ticker"] == "AAA")
+                   & (events["event_type"] == "impulse_up")
+                   & (events["segment"] == "oos")]
+    per_date = robustness.per_date_for_group(_D, group)
+    m1 = robustness.mbb_bootstrap_means(per_date, 5, 100,
+                                        np.random.default_rng([42, 7]))
+    m2 = robustness.mbb_bootstrap_means(per_date, 5, 100,
+                                        np.random.default_rng([42, 7]))
+    assert np.array_equal(m1, m2, equal_nan=True)
+    b1 = robustness.bootstrap_group(per_date, 0.0025, _cfg(), 7)
+    b2 = robustness.bootstrap_group(per_date, 0.0025, _cfg(), 7)
+    assert b1["replicates_empty"] == b2["replicates_empty"]
+    assert np.array_equal(b1["replicate_means"], b2["replicate_means"],
+                          equal_nan=True)
+
+
+def test_analyze_uses_full_calendar_end_to_end(tmp_path):
+    """Сквозной прогон: calendar_dates >= n_dates; учёт пустых репликаций; версия."""
+    report = _synth_report(tmp_path)
+    res = robustness.analyze_report(report, cfg=_cfg(bootstrap_replicates=100))
+    bs = res["bootstrap"]
+    assert bool((bs["calendar_dates"] >= bs["n_dates"]).all())
+    used_ok = bs["replicates_used"] == bs["replicates"] - bs["replicates_empty"]
+    assert bool(used_ok.all())
+    meta = json.loads((res["output_dir"] / "robustness_metadata.json")
+                      .read_text(encoding="utf-8"))
+    assert meta["stage3_version"] == "stage3-1.1.0"
+    # оговорка о предположениях BH FDR — в отчёте и warnings
+    md = (res["output_dir"] / "robustness_report.md").read_text(encoding="utf-8")
+    warn = (res["output_dir"] / "warnings.md").read_text(encoding="utf-8")
+    for text in (md, warn):
+        assert "положительной зависимости (PRDS)" in text
+        assert "при произвольной зависимости FDR НЕ гарантир" in text
+    assert "полного календаря" in md or "ПОЛНОМУ торговому календарю" in md
