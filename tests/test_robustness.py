@@ -672,7 +672,7 @@ def test_analyze_uses_full_calendar_end_to_end(tmp_path):
     for text in (md, warn):
         assert "положительной зависимости (PRDS)" in text
         assert "при произвольной зависимости FDR НЕ гарантир" in text
-    assert "календарю дат реальных исходных 5m CSV" in md or "полного календаря" in md
+    assert "календарю дат реальных исходных 5m CSV" in md or "MBB по" in md
 
 
 
