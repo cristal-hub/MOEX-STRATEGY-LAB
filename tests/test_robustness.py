@@ -753,5 +753,5 @@ def test_source_calendar_rejects_demo_csv(tmp_path):
         "ticker": "AAA", "segment": "is",
         "trade_date": pd.Timestamp("2025-01-06").date(),
     }])
-    with pytest.raises(robustness.RobustnessError, match="реальных CSV|нет пригодного"):
+    with pytest.raises(robustness.RobustnessError, match="реальных CSV|только реальные CSV|нет пригодного"):
         robustness.build_source_segment_calendars(raw_dir, events, settings)
