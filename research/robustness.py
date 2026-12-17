@@ -418,6 +418,10 @@ def build_source_segment_calendars(
         frame, filter_report = session_policy.apply_time_filter(frame, tf_cfg)
         frame.attrs["source_file"] = source_file
         frame.attrs["data_origin"] = origin
+        if len(frame) < 3:
+            raise RobustnessError(
+                f"{ticker}: после очистки/time_filter осталось меньше 3 баров; "
+                "исходный файл не соответствует Stage 2")
         if frame.empty:
             raise RobustnessError(
                 f"после time_filter в исходном CSV для {ticker} не осталось баров")
@@ -730,6 +734,11 @@ def analyze_report(report_dir: Path, cfg: Optional[Dict[str, Any]] = None,
     # (любые event_type/direction, включая неполные окна); даты без событий
     # группы остаются в календаре пустыми элементами
     if calendar_dir is not None:
+        if not meta.get("stage2_included_tickers"):
+            raise RobustnessError(
+                "Stage 3.2 требует data_quality.json Stage 2 с непустым "
+                "session_filter.tickers; без него нельзя точно восстановить "
+                "набор тикеров, определявший границы IS/Validation/OOS")
         calendars, calendar_meta, calendar_notes = build_source_segment_calendars(
             calendar_dir, events, meta["config_snapshot"].get("settings", {}),
             ticker_list=meta.get("stage2_included_tickers") or None)
