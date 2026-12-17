@@ -671,3 +671,80 @@ def test_analyze_uses_full_calendar_end_to_end(tmp_path):
         assert "положительной зависимости (PRDS)" in text
         assert "при произвольной зависимости FDR НЕ гарантир" in text
     assert "полного календаря" in md or "ПОЛНОМУ торговому календарю" in md
+
+
+
+# ============ v1.2.0: календарь по реальным исходным 5m барам ============
+
+def test_source_calendar_includes_bar_dates_without_event_detections(tmp_path):
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    dates = pd.bdate_range("2025-01-06", periods=20)
+    rows = []
+    for day in dates:
+        rows.append({
+            "timestamp": day.strftime("%Y-%m-%d") + " 10:05:00",
+            "ticker": "AAA", "open": "100", "high": "101",
+            "low": "99", "close": "100.5", "volume": "1000",
+        })
+    pd.DataFrame(rows).to_csv(raw_dir / "AAA_5m.csv", index=False)
+
+    settings = {
+        "time_filter": {
+            "enabled": True, "tz": "Europe/Moscow",
+            "naive_tz_policy": "assume_moscow",
+            "aware_tz_policy": "convert",
+            "start_inclusive": "10:00", "end_exclusive": "23:00",
+            "evening_start": "19:00", "real_gap_threshold_minutes": 15,
+            "calendar": {"name": "test", "version": "1", "source": "",
+                         "holidays": []},
+        },
+        "segments": {"is": 0.6, "val": 0.2, "oos": 0.2},
+    }
+    events = pd.DataFrame([{
+        "ticker": "AAA", "segment": "is", "trade_date": dates[0].date(),
+        "event_type": "impulse_up", "direction": "up",
+        "study_return": 0.001,
+    }])
+
+    calendars, meta, notes = robustness.build_source_segment_calendars(
+        raw_dir, events, settings)
+
+    all_dates = [d for dates_in_segment in calendars.values()
+                 for d in dates_in_segment]
+    assert len(all_dates) == 20
+    assert set(all_dates) == {d.date() for d in dates}
+    assert len(calendars[("AAA", "is")]) > 1  # includes dates without event detections
+    assert meta["source"] == "real_5m_csv_after_stage2_time_filter"
+    assert meta["source_files"] == {"AAA": "AAA_5m.csv"}
+    assert meta["source_sha256"]["AAA"] == _sha(raw_dir / "AAA_5m.csv")
+    assert notes and "AAA_5m.csv" in notes[0]
+
+
+def test_source_calendar_rejects_demo_csv(tmp_path):
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    rows = [{
+        "timestamp": f"2025-01-{6+i:02d} 10:05:00",
+        "ticker": "AAA", "open": "100", "high": "101",
+        "low": "99", "close": "100.5", "volume": "1000",
+    } for i in range(20)]
+    pd.DataFrame(rows).to_csv(raw_dir / "AAA_synthetic_demo_5m.csv", index=False)
+    settings = {
+        "time_filter": {
+            "enabled": True, "tz": "Europe/Moscow",
+            "naive_tz_policy": "assume_moscow",
+            "aware_tz_policy": "convert",
+            "start_inclusive": "10:00", "end_exclusive": "23:00",
+            "evening_start": "19:00", "real_gap_threshold_minutes": 15,
+            "calendar": {"name": "test", "version": "1", "source": "",
+                         "holidays": []},
+        },
+        "segments": {"is": 0.6, "val": 0.2, "oos": 0.2},
+    }
+    events = pd.DataFrame([{
+        "ticker": "AAA", "segment": "is",
+        "trade_date": pd.Timestamp("2025-01-06").date(),
+    }])
+    with pytest.raises(robustness.RobustnessError, match="реальных CSV|нет пригодного"):
+        robustness.build_source_segment_calendars(raw_dir, events, settings)
