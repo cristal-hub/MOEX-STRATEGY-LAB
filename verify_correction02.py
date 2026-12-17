@@ -63,6 +63,8 @@ def _read_csv(path: Path, required_columns: set[str]):
         reader = csv.DictReader(stream)
         if reader.fieldnames is None:
             raise ValueError(f"{path.name}: отсутствует заголовок CSV")
+        if len(reader.fieldnames) != len(set(reader.fieldnames)):
+            raise ValueError(f"{path.name}: дублирующиеся имена колонок в заголовке")
         missing = required_columns - set(reader.fieldnames)
         if missing:
             raise ValueError(
@@ -142,6 +144,10 @@ def verify(report_dir: Path) -> bool:
         diag_keys = set(diag_by)
         summary_keys = set(summary_by)
         trade_keys = set(n_by)
+        diag_row_numbers = {id(row): number for number, row in enumerate(diags, start=2)}
+        summary_row_numbers = {
+            id(row): number for number, row in enumerate(summaries, start=2)
+        }
         errors = []
 
         missing_summary = diag_keys - summary_keys
@@ -173,7 +179,7 @@ def verify(report_dir: Path) -> bool:
             if diag is not None:
                 fills = _integer(
                     diag, "fills", "execution_diagnostics.csv",
-                    diags.index(diag) + 2
+                    diag_row_numbers[id(diag)]
                 )
                 if fills != 2 * n:
                     errors.append(
@@ -182,7 +188,7 @@ def verify(report_dir: Path) -> bool:
                 exit_total = sum(
                     _integer(
                         diag, column, "execution_diagnostics.csv",
-                        diags.index(diag) + 2
+                        diag_row_numbers[id(diag)]
                     )
                     for column in DIAG_EXIT_KEYS
                 )
@@ -193,7 +199,7 @@ def verify(report_dir: Path) -> bool:
                     )
 
             if summary is not None:
-                row_number = summaries.index(summary) + 2
+                row_number = summary_row_numbers[id(summary)]
                 summary_n = _integer(
                     summary, "n_trades", "experiment_summary.csv", row_number
                 )
