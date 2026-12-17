@@ -42,12 +42,15 @@ def main(argv=None) -> int:
     report_dir = Path(args.report_dir)
     if not report_dir.is_absolute():
         report_dir = LAB_ROOT / report_dir
+    calendar_dir = Path(args.calendar_dir)
+    if not calendar_dir.is_absolute():
+        calendar_dir = LAB_ROOT / calendar_dir
     try:
         cfg = robustness.load_robustness_config(Path(args.config))
         result = robustness.analyze_report(
             report_dir, cfg=cfg, config_path=None,
             output_root=Path(args.output_root), overwrite=args.overwrite,
-            lab_root=LAB_ROOT, calendar_dir=Path(args.calendar_dir))
+            lab_root=LAB_ROOT, calendar_dir=calendar_dir)
     except robustness.RobustnessError as exc:
         print(f"[stage3] ОШИБКА: {exc}", file=sys.stderr)
         return 1
