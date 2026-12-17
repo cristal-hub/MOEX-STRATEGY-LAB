@@ -29,6 +29,8 @@ def main(argv=None) -> int:
                     "(MBB по датам, BH FDR; RESEARCH ONLY)")
     parser.add_argument("--report-dir", required=True,
                         help="каталог отчёта Stage 2, например reports/f34e52ec9562")
+    parser.add_argument("--calendar-dir", required=True,
+                        help="каталог с исходными реальными 5m CSV Stage 2 (файлы лежат непосредственно в каталоге)")
     parser.add_argument("--config", default=str(LAB_ROOT / "config" / "robustness_settings.json"),
                         help="конфиг Stage 3 (по умолчанию config/robustness_settings.json)")
     parser.add_argument("--output-root", default=str(LAB_ROOT / "robustness_reports"),
@@ -45,7 +47,7 @@ def main(argv=None) -> int:
         result = robustness.analyze_report(
             report_dir, cfg=cfg, config_path=None,
             output_root=Path(args.output_root), overwrite=args.overwrite,
-            lab_root=LAB_ROOT)
+            lab_root=LAB_ROOT, calendar_dir=Path(args.calendar_dir))
     except robustness.RobustnessError as exc:
         print(f"[stage3] ОШИБКА: {exc}", file=sys.stderr)
         return 1
@@ -57,6 +59,7 @@ def main(argv=None) -> int:
           f"групп OOS: {int((result['by_event']['segment'] == 'oos').sum())}; "
           f"в семействе FDR: {result['n_family']}; "
           f"прошло FDR: {result['n_passed']}; недостаточных: {result['n_insufficient']}")
+    print(f"[stage3] календарь: {result["meta"].get("calendar_source", {}).get("source", "unknown")}")
     print(f"[stage3] результаты: {out}")
     print("[stage3] статусы — исследовательские метки, не торговые сигналы.")
     return 0
