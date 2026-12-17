@@ -63,7 +63,7 @@ def test_weekend_excluded_always_even_if_exchange_traded():
     df = _bars(["2026-11-07 12:00:00", "2026-11-08 12:00:00",   # сб, вс
                 "2026-11-09 12:00:00"])                          # пн
     out, rep = _filtered(df)
-    assert out["timestamp"].dt.dayofweek.tolist() == [0]
+    assert out["timestamp"].dt.day_of_week.tolist() == [0]
     assert rep["excluded_weekend_rows"] == 2
     assert set(rep["weekend_dates_with_rows"]) == {"2026-11-07", "2026-11-08"}
 
