@@ -118,7 +118,7 @@ def apply_time_filter(df: pd.DataFrame, cfg: Dict[str, Any]
     end = _parse_hm(cfg.get("end_exclusive", "23:00"))
     holidays = calendar_from_cfg(cfg)["holidays"]
 
-    dow = ts.dt.dayofweek.to_numpy()
+    dow = ts.dt.day_of_week.to_numpy()
     times = ts.dt.time.to_numpy()
     dates = ts.dt.date.to_numpy()
     is_weekend = np.isin(dow, WEEKEND_DAYS)

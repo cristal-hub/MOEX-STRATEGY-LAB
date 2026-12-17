@@ -19,7 +19,7 @@ def test_csv_float64_roundtrip_full_precision(tmp_path):
     df = pd.DataFrame({"x": np.array(VALUES, dtype=float)})
     path = tmp_path / "precision.csv"
     write_csv(path, df)
-    back = pd.read_csv(path, float_precision="round_trip")
+    back = pd.read_csv(path, converters={"x": float})
     for original, restored in zip(df["x"], back["x"]):
         assert original == restored or (np.isnan(original) and np.isnan(restored))
 
@@ -28,7 +28,7 @@ def test_csv_float64_bit_identical(tmp_path):
     df = pd.DataFrame({"x": np.array(VALUES, dtype=float)})
     path = tmp_path / "precision.csv"
     write_csv(path, df)
-    back = pd.read_csv(path, float_precision="round_trip")
+    back = pd.read_csv(path, converters={"x": float})
     assert np.array_equal(df["x"].to_numpy(), back["x"].to_numpy())
 
 

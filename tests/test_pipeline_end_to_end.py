@@ -171,9 +171,18 @@ def test_outcomes_csv_reproduces_aggregates(lab):
                        project_root=tmp_path, stage="full")
     rep_dir = write_reports(res, Path(settings["data"]["reports_dir"]), "test",
                             "", False, tmp_path)
-    stats = pd.read_csv(rep_dir / "stats_by_horizon.csv", float_precision="round_trip")
-    outcomes = pd.read_csv(rep_dir / "outcomes.csv", float_precision="round_trip")
     ph = int(settings["event_study"]["primary_horizon"])
+    # Python float() correctly rounds the %.17g decimal representation back to
+    # the original binary float64; converters avoid deprecated pandas parser mode.
+    parse_float64 = lambda value: float(value) if value else np.nan
+    stats = pd.read_csv(
+        rep_dir / "stats_by_horizon.csv",
+        converters={"median": parse_float64, "q25": parse_float64},
+    )
+    outcomes = pd.read_csv(
+        rep_dir / "outcomes.csv",
+        converters={f"fwd_ret_h{ph}": parse_float64},
+    )
     all_rows = stats[(stats["segment"] == "ALL") & (stats["horizon"] == ph)
                      & (stats["n"] > 0)]
     assert len(all_rows) > 0
