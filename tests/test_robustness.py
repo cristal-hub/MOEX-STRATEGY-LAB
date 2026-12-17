@@ -710,7 +710,8 @@ def test_source_calendar_includes_bar_dates_without_event_detections(tmp_path):
     }])
 
     calendars, meta, notes = robustness.build_source_segment_calendars(
-        raw_dir, events, settings)
+        raw_dir, events, settings,
+        expected_file_hashes={"data/raw/AAA_5m.csv": _sha(raw_dir / "AAA_5m.csv")})
 
     all_dates = [d for dates_in_segment in calendars.values()
                  for d in dates_in_segment]
