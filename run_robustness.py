@@ -3,7 +3,7 @@
 
 Запуск (Windows 10 / Python 3.11):
 
-    py -3.11 run_robustness.py --report-dir reports/f34e52ec9562
+    py -3.11 run_robustness.py --report-dir reports/f34e52ec9562 --calendar-dir data/raw
 
 Результаты: robustness_reports/<experiment_id>/ (при повторном запуске —
 <experiment_id>_r2, _r3, ...; защита от перезаписи; явная перезапись:
@@ -30,7 +30,7 @@ def main(argv=None) -> int:
     parser.add_argument("--report-dir", required=True,
                         help="каталог отчёта Stage 2, например reports/f34e52ec9562")
     parser.add_argument("--calendar-dir", required=True,
-                        help="каталог с исходными реальными 5m CSV Stage 2 (файлы лежат непосредственно в каталоге)")
+                        help="каталог с исходными реальными 5m CSV Stage 2; SHA256 сверяется с input_hashes.json")
     parser.add_argument("--config", default=str(LAB_ROOT / "config" / "robustness_settings.json"),
                         help="конфиг Stage 3 (по умолчанию config/robustness_settings.json)")
     parser.add_argument("--output-root", default=str(LAB_ROOT / "robustness_reports"),
