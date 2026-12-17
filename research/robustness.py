@@ -55,12 +55,12 @@ run_metadata.json, input_hashes.json) и оценивает устойчивос
    z_b = r_b - mean_b(r) — центрированное распределение (шум вокруг нуля
    при H0: средний эффект = 0). Двусторонний p — дважды МЕНЬШИЙ хвост
    центрированного распределения за наблюдаемым значением:
-     при r_hat > 0: p = min(1, 2 * (1 + #{z_b >=  r_hat}) / (B + 1))
-     при r_hat < 0: p = min(1, 2 * (1 + #{z_b <=  r_hat}) / (B + 1))
+     при r_hat > 0: p = min(1, 2 * (1 + #{z_b >=  r_hat}) / (B_used + 1))
+     при r_hat < 0: p = min(1, 2 * (1 + #{z_b <=  r_hat}) / (B_used + 1))
      при r_hat == 0: p = 1 (нулевой эффект не отвергается).
    Поправка на конечное число репликаций — схема «+1» (add-one,
-   Davison & Hinkley): минимальный двусторонний p = 2/(B+1) (при B=2000 —
-   0.000999), p никогда не равен нулю.
+   Davison & Hinkley): для каждой группы минимум p = 2/(B_used+1), где B_used —
+   число непустых репликаций (не более B); при B_used=2000 — 0.000999.
 7. Множественные проверки: Benjamini-Hochberg FDR по семейству всех
    ДОПУСТИМЫХ (достаточных) первичных OOS-групп на H10;
    q_i = min_{j>=i} ( m * p_(j) / j ) по возрастанию p, обрезается до 1.
@@ -1125,9 +1125,9 @@ def _write_outputs(target: Path, cfg: Dict[str, Any], meta: Dict[str, Any],
         f"- CI — перцентильный (без поправки на смещение и ускорение); "
         f"уровень {cfg['confidence_level']}.",
         f"- p-value из центрированного bootstrap-распределения, схема add-one: "
-        f"минимальный двусторонний p = 2/(B+1) = "
-        f"{2.0 / (cfg['bootstrap_replicates'] + 1):.6f} при B="
-        f"{cfg['bootstrap_replicates']}; p не бывает нулевым.",
+        f"для каждой группы минимум p = 2/(replicates_used+1); при "
+        f"replicates_used=B={cfg['bootstrap_replicates']} это "
+        f"{2.0 / (cfg['bootstrap_replicates'] + 1):.6f}; p не бывает нулевым.",
         f"- Достаточность: >= {cfg['min_events_for_stats']} полных событий и "
         f">= {cfg['min_unique_dates_for_bootstrap']} уникальных дат событий "
         f"группы (>= 3 длин блока); иначе INSUFFICIENT_DATA без IID-замены.",
