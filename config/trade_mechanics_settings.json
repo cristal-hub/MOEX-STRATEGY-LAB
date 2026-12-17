@@ -1,0 +1,28 @@
+{
+  "_comment": "Настройки Stage 4 (trade mechanics research). RESEARCH ONLY: без сети, брокера, ордеров и реальных денег. Все параметры издержек — СЦЕНАРНЫЕ (данные не содержат bid/ask); нулевой сценарий по умолчанию даёт изолированное сравнение механик. Сетки экспериментов A/B/C/D зафиксированы в research/trade_mechanics/experiments.py и в конфигурации не переопределяются.",
+  "data": {
+    "raw_dir": "data/raw",
+    "trade_mechanics_reports_dir": "trade_mechanics_reports"
+  },
+  "costs": {
+    "_comment_costs": "commission_bps — комиссия, bps от цены заполнения за каждое заполнение; slippage_bps — неблагоприятное проскальзывание, bps от цены заполнения; spread_mode: 'zero' — нулевой спред (изолированное сравнение), 'fixed_half_bps' — сценарный спред с половиной spread_half_bps на каждое заполнение (не выдаётся за фактический). Пример сценария с издержками: commission_bps=3.0, slippage_bps=1.0, spread_mode='fixed_half_bps', spread_half_bps=2.0.",
+    "commission_bps": 0.0,
+    "slippage_bps": 0.0,
+    "spread_mode": "zero",
+    "spread_half_bps": 0.0
+  },
+  "entry": {
+    "_comment_entry": "Модель входа Stage 4.1 — только next_bar_open (вход по Open следующего 5m-бара после закрытия сигнального). Вторая позиция по тикеру до закрытия первой запрещена: события пропускаются с явной причиной.",
+    "model": "next_bar_open",
+    "on_position_open": "skip"
+  },
+  "risk": {
+    "atr_period_source": "stage2_snapshot_features_atr_period",
+    "_comment_risk": "ATR(14, wilder) берётся из признаков Stage 2 (features.atr, тот же атрибут, что использовали детекторы); период и метод — из config_snapshot.json отчёта Stage 2 и в Stage 4 не переопределяются. Сетка множителей SL и порогов BE/Trailing зафиксирована в experiments.py по ТЗ."
+  },
+  "event_policy": {
+    "comment": "События Stage 2 — заранее определённые исследовательские триггеры; детекторы, пороги, временная политика и границы IS/VAL/OOS Stage 2 не изменяются. direction=neutral в базовом режиме не открывается (исключение с явной причиной)."
+  },
+  "random_seed": 42,
+  "experiments_order": ["A", "B", "C", "D"]
+}

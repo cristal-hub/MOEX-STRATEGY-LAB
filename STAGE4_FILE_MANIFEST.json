@@ -1,0 +1,186 @@
+{
+  "generated_utc": "2026-12-17T10:32:52Z",
+  "stage": "stage4-1.0.0",
+  "zip_layout": "без вложенной корневой папки; распаковывать в корень MOEX-STRATEGY-LAB",
+  "not_included": [
+    ".git",
+    "__pycache__",
+    "виртуальные окружения",
+    "временные результаты экспериментов (trade_mechanics_reports/)",
+    "исходные исторические CSV",
+    "существующие неизменённые файлы Stage 1-3"
+  ],
+  "new_files": [
+    {
+      "path": "research/trade_mechanics/__init__.py",
+      "purpose": "пакет Stage 4: версия stage4-1.0.0, назначение",
+      "exists": true,
+      "bytes": 1961,
+      "sha256": "b913e006478bcc1f7cc755d499974001ac60a695bb491c77544ebc49d944c9d1",
+      "category": "code"
+    },
+    {
+      "path": "research/trade_mechanics/models.py",
+      "purpose": "константы кодов выхода/исключений, Combo, TradeRecord, ExclusionRecord, Diagnostics, ошибка fail closed",
+      "exists": true,
+      "bytes": 9512,
+      "sha256": "934f61a61db107e8b35bf0c9a5afa7bde47ad6f585c9fd6e77d90662b5d003cb",
+      "category": "code"
+    },
+    {
+      "path": "research/trade_mechanics/market_data.py",
+      "purpose": "чтение отчёта Stage 2, подготовка баров политикой Stage 2 (реиспользование модулей), блоки continuity_id x segment, восстановление и сверка границ IS/VAL/OOS",
+      "exists": true,
+      "bytes": 14888,
+      "sha256": "4992ecd3e554ea026feec6df517ea6d9b15becee16a2b5e15d4746e3c49307a1",
+      "category": "code"
+    },
+    {
+      "path": "research/trade_mechanics/entry.py",
+      "purpose": "модель входа Next Bar Open и явные причины отказа от входа",
+      "exists": true,
+      "bytes": 5338,
+      "sha256": "7360bef01cfa96883a5ee02a4cd60c2735ffad09ae5882af4787ab73e55c7ec0",
+      "category": "code"
+    },
+    {
+      "path": "research/trade_mechanics/risk.py",
+      "purpose": "чистые каузальные функции: начальный SL, Breakeven, Trailing (монотонное ужесточение)",
+      "exists": true,
+      "bytes": 6693,
+      "sha256": "94881151cd00e2c55dd7cffe0a644866384b81af20ccea64a6eca9ab1ea78d2a",
+      "category": "code"
+    },
+    {
+      "path": "research/trade_mechanics/execution.py",
+      "purpose": "консервативное исполнение по OHLC-барам, принудительные закрытия, модель издержек CostModel",
+      "exists": true,
+      "bytes": 16794,
+      "sha256": "924859b6a27377b79daba0f4986294541ac5d214fd6ed89b9f22852fc19d7e01",
+      "category": "code"
+    },
+    {
+      "path": "research/trade_mechanics/simulation.py",
+      "purpose": "жизненный цикл сделки, MAE/MFE, прогон комбинации и оркестратор эксперимента",
+      "exists": true,
+      "bytes": 14548,
+      "sha256": "c62c5b9809efd280287c7cc8a6ace3f77ae0563b513d80da58f5c5fbdecdaed5",
+      "category": "code"
+    },
+    {
+      "path": "research/trade_mechanics/experiments.py",
+      "purpose": "фиксированные сетки экспериментов A/B/C/D по ТЗ + самопроверка",
+      "exists": true,
+      "bytes": 4404,
+      "sha256": "ce1f826800811827b76bf50c81d3f2643c948e5766b9f3ea72c252f881b8e0cd",
+      "category": "code"
+    },
+    {
+      "path": "research/trade_mechanics/metrics.py",
+      "purpose": "метрики раздела 10 ТЗ до и после издержек",
+      "exists": true,
+      "bytes": 5403,
+      "sha256": "3afba7a2ec6ee99de0e3afbf31c4eb3cd7491a63762a775c24a4419d1b1133f1",
+      "category": "code"
+    },
+    {
+      "path": "research/trade_mechanics/validation.py",
+      "purpose": "настройки Stage 4, fail-closed валидация конфигурации и данных (команда validate)",
+      "exists": true,
+      "bytes": 7026,
+      "sha256": "675c2da3b003fdf0dcf1fc3977e85460e06a28d701d2f03df3c0d95024d1c565",
+      "category": "code"
+    },
+    {
+      "path": "research/trade_mechanics/reporting.py",
+      "purpose": "запись 10 файлов отчёта, агрегация исключений, защита от перезаписи",
+      "exists": true,
+      "bytes": 24698,
+      "sha256": "3ab9091795453a5ea61d973cc890784662af264eda61433de24f9753815c1a44",
+      "category": "code"
+    },
+    {
+      "path": "run_trade_mechanics.py",
+      "purpose": "CLI: validate / run --experiment A|B|C|D / run --all",
+      "exists": true,
+      "bytes": 8863,
+      "sha256": "befec2069c001a51ae965c21c6d388ea79706f388d48c36d14a90256ebd49008",
+      "category": "code"
+    },
+    {
+      "path": "config/trade_mechanics_settings.json",
+      "purpose": "сценарные параметры Stage 4: издержки, политика входа; комментарии по сценариям",
+      "exists": true,
+      "bytes": 2966,
+      "sha256": "ed1aeefe13ff23227f681ca711a5a014c83c4eaa11c3ca6f182117a951246fe3",
+      "category": "config"
+    },
+    {
+      "path": "tests/test_trade_mechanics.py",
+      "purpose": "58 тестов: данные, вход, SL, BE, trailing, исполнение, метрики, интеграция, CLI, безопасность",
+      "exists": true,
+      "bytes": 49751,
+      "sha256": "f2a08ed600826a3f8b707b9ef674a06d30d04d9f410a2ab01d469455b6a5ab0f",
+      "category": "code"
+    },
+    {
+      "path": "tests/trade_mechanics_fixtures.py",
+      "purpose": "синтетические фикстуры с известными ожиданиями; генератор Stage 2-отчёта на синтетических CSV",
+      "exists": true,
+      "bytes": 9814,
+      "sha256": "b43358e27056a45b75244161bd2d278f7444abeea1a2b99b4ad492fb69c00cf9",
+      "category": "code"
+    },
+    {
+      "path": "STAGE4_METHODLOGY.md",
+      "purpose": "методология Stage 4 (вход/SL/BE/trailing/исполнение/издержки/метрики/ограничения)",
+      "exists": true,
+      "bytes": 18900,
+      "sha256": "001177e7350e1b23aea954bb458ef90691b70af1b31e8589b50c74a781392c8e",
+      "category": "doc"
+    },
+    {
+      "path": "STAGE4_IMPLEMENTATION_REPORT.md",
+      "purpose": "отчёт реализации: архитектура, файлы, решения",
+      "exists": true,
+      "bytes": 8591,
+      "sha256": "b8fce34be8f328fbcd835a560c7e51c131628113c93e6346d1a318946e82723d",
+      "category": "doc"
+    },
+    {
+      "path": "STAGE4_FILE_MANIFEST.json",
+      "purpose": "этот машиночитаемый манифест",
+      "exists": true,
+      "bytes": 8174,
+      "sha256": "833a6bfd157f734f7e1ebbf9f4feca89f06966f9fda845a8366b6e386d6f6c72",
+      "category": "config"
+    },
+    {
+      "path": "STAGE4_SHA256_BEFORE.json",
+      "purpose": "SHA256 защищённых файлов Stage 1-3 до работы Stage 4",
+      "exists": true,
+      "bytes": 4714,
+      "sha256": "56491e1316171f0373d0b322d0a16ff1eff25b98e9196720f485f7fc13bdea21",
+      "category": "config"
+    },
+    {
+      "path": "STAGE4_SHA256_AFTER.json",
+      "purpose": "SHA256 защищённых файлов Stage 1-3 после работы Stage 4",
+      "exists": true,
+      "bytes": 4714,
+      "sha256": "9fb2b57878a26d3133c04d7f10e411e39e5581818e550bc16526c6b6445ccc7b",
+      "category": "config"
+    },
+    {
+      "path": "STAGE4_TEST_REPORT.md",
+      "purpose": "отчёт о тестировании Stage 4",
+      "exists": true,
+      "bytes": 11602,
+      "sha256": "fd8c01e7bb47aad260ce79405ff797494f350202da5ac3e204103f11da08ff47",
+      "category": "doc"
+    }
+  ],
+  "modified_existing_files": [],
+  "modified_note": "Существующие файлы Stage 1-3 не изменялись; подтверждение - STAGE4_SHA256_BEFORE.json / STAGE4_SHA256_AFTER.json (совпадают).",
+  "protected_files_count": 43
+}
