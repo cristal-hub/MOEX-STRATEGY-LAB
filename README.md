@@ -140,7 +140,7 @@ python run_lab.py validate --data-dir D:\data\moex_5m
 ```powershell
 py -3.11 run_robustness.py `
   --report-dir reports/f34e52ec9562 `
-  --calendar-dir "C:\\path\\to\\folder\\with\\GAZP_5m_LKOH_5m_ROSN_5m_SBER_5m_VTBR_5m"
+  --calendar-dir "C:\path\to\folder\with\GAZP_5m_LKOH_5m_ROSN_5m_SBER_5m_VTBR_5m"
 ```
 
 Stage 3.2 читает готовый отчёт Stage 2 и исходные реальные 5m CSV только для
