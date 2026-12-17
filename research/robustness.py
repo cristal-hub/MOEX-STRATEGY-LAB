@@ -95,7 +95,9 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
-STAGE3_VERSION = "stage3-1.1.0"
+from research import data_loader, session_policy, statistics as stats_module
+
+STAGE3_VERSION = "stage3-1.2.0"
 LAB_ROOT = Path(__file__).resolve().parent.parent
 
 REQUIRED_INPUT_FILES = ["outcomes.csv", "config_snapshot.json",
@@ -334,6 +336,120 @@ def build_segment_calendars(events: pd.DataFrame) -> Tuple[Dict[Tuple[str, str],
     return calendars, notes
 
 
+def build_source_segment_calendars(
+    calendar_dir: Path, events: pd.DataFrame, settings: Dict[str, Any]
+) -> Tuple[Dict[Tuple[str, str], List[Any]], Dict[str, Any], List[str]]:
+    """Build ticker x segment calendars from original real 5m bar CSVs.
+
+    Dates with bars but no event detections are retained. The Stage 2 time
+    filter and global chronological split boundaries are applied unchanged.
+    Source files are read-only; demo files are rejected.
+    """
+    raw_dir = Path(calendar_dir)
+    if not raw_dir.is_dir():
+        raise RobustnessError(f"каталог исходных CSV не найден: {raw_dir}")
+    tf_cfg = settings.get("time_filter") or {}
+    if not tf_cfg.get("enabled"):
+        raise RobustnessError(
+            "в config_snapshot Stage 2 отсутствует активная time_filter; "
+            "нельзя гарантировать совпадение календарной политики")
+
+    tickers = sorted(events["ticker"].dropna().astype(str).str.upper().unique())
+    instruments = [{"ticker": ticker} for ticker in tickers]
+    frames, load_log = data_loader.load_all_raw(raw_dir, instruments, tz_policy=tf_cfg)
+    loaded = {}
+    notes: List[str] = []
+    for ticker in tickers:
+        if ticker not in frames:
+            details = "; ".join(
+                str(x.get("message", "")) for x in load_log
+                if x.get("ticker") in (None, ticker) and x.get("level") == "error")
+            raise RobustnessError(
+                f"нет пригодного исходного CSV для {ticker} в {raw_dir}. {details}")
+        frame = frames[ticker].copy()
+        origin = frame.attrs.get("data_origin", "")
+        if origin != "real":
+            raise RobustnessError(
+                f"для {ticker} выбран источник data_origin={origin!r}; "
+                "Stage 3.2 принимает только реальные CSV, демо запрещены")
+        frame = frame[frame["timestamp"].notna()].copy()
+        frame = frame.sort_values("timestamp", kind="mergesort").reset_index(drop=True)
+        frame, filter_report = session_policy.apply_time_filter(frame, tf_cfg)
+        if frame.empty:
+            raise RobustnessError(
+                f"после time_filter в исходном CSV для {ticker} не осталось баров")
+        loaded[ticker] = frame
+        source_file = frame.attrs.get("source_file", "")
+        notes.append(
+            f"{ticker}: исходный файл {source_file}; строк после time_filter: "
+            f"{len(frame)}; дат с барами: {frame['timestamp'].dt.date.nunique()}; "
+            f"исключено политикой: "
+            f"{filter_report['rows_before'] - filter_report['rows_after']}")
+
+    all_ts = pd.concat([frame["timestamp"] for frame in loaded.values()],
+                       ignore_index=True)
+    ts_start, ts_end = all_ts.min(), all_ts.max()
+    bounds = stats_module.segment_boundaries(
+        ts_start, ts_end, settings.get("segments", {}))
+    calendars: Dict[Tuple[str, str], List[Any]] = {}
+    for ticker, frame in loaded.items():
+        ts = frame["timestamp"]
+        if bounds is None:
+            labels = pd.Series("is", index=frame.index)
+        else:
+            is_end, val_end = bounds
+            labels = pd.Series(
+                np.where(ts < is_end, "is",
+                         np.where(ts < val_end, "val", "oos")),
+                index=frame.index)
+        dates = ts.dt.date
+        for segment in SEGMENTS:
+            segment_dates = sorted(dates[labels == segment].unique())
+            if segment_dates:
+                calendars[(ticker, segment)] = segment_dates
+
+    for ticker, segment, trade_date in events[
+            ["ticker", "segment", "trade_date"]].drop_duplicates().itertuples(
+                index=False, name=None):
+        key = (str(ticker).upper(), str(segment).lower())
+        if key not in calendars or trade_date not in calendars[key]:
+            raise RobustnessError(
+                f"дата события {ticker}/{segment}/{trade_date} отсутствует "
+                "в календаре исходных баров; Stage 2 и исходные CSV не совпадают")
+
+    selected_files = {
+        ticker: loaded[ticker].attrs.get("source_file", "") for ticker in tickers
+    }
+    file_hashes = {}
+    for ticker, filename in selected_files.items():
+        path = raw_dir / filename
+        if not path.is_file():
+            raise RobustnessError(f"не удалось проверить исходный файл календаря: {path}")
+        file_hashes[ticker] = sha256_file(path)
+
+    calendar_meta = {
+        "source": "real_5m_csv_after_stage2_time_filter",
+        "source_dir": str(raw_dir.resolve()),
+        "source_files": selected_files,
+        "source_sha256": file_hashes,
+        "rows_after_time_filter": {
+            ticker: int(len(frame)) for ticker, frame in loaded.items()
+        },
+        "calendar_dates_by_ticker_segment": {
+            f"{ticker}:{segment}": len(dates)
+            for (ticker, segment), dates in sorted(calendars.items())
+        },
+        "global_period_start": str(ts_start),
+        "global_period_end": str(ts_end),
+        "segment_boundaries": (
+            {"is_end": str(bounds[0]), "val_end": str(bounds[1])}
+            if bounds is not None else None
+        ),
+        "time_filter_policy": session_policy.summarize_policy(tf_cfg),
+    }
+    return calendars, calendar_meta, notes
+
+
 def per_date_for_group(calendar: List[Any], group_sub: pd.DataFrame) -> Dict[Any, np.ndarray]:
     """per_date группы на полном календаре тикера x сегмента.
 
@@ -516,7 +632,8 @@ def analyze_report(report_dir: Path, cfg: Optional[Dict[str, Any]] = None,
                    config_path: Optional[Path] = None,
                    output_root: Optional[Path] = None,
                    overwrite: bool = False,
-                   lab_root: Optional[Path] = None) -> Dict[str, Any]:
+                   lab_root: Optional[Path] = None,
+                   calendar_dir: Optional[Path] = None) -> Dict[str, Any]:
     """Полный Stage 3 анализ отчёта Stage 2 + запись файлов (без перезаписи).
 
     Если целевой каталог существует, новый запуск пишется в <id>_r2, _r3…
@@ -569,8 +686,18 @@ def analyze_report(report_dir: Path, cfg: Optional[Dict[str, Any]] = None,
     # полный торговый календарь ticker x segment — из ВСЕХ строк outcomes.csv
     # (любые event_type/direction, включая неполные окна); даты без событий
     # группы остаются в календаре пустыми элементами
-    calendars, calendar_notes = build_segment_calendars(events)
-    warnings_lines.extend(calendar_notes)
+    if calendar_dir is not None:
+        calendars, calendar_meta, calendar_notes = build_source_segment_calendars(
+            calendar_dir, events, meta["config_snapshot"].get("settings", {}))
+        meta["calendar_source"] = calendar_meta
+        warnings_lines.extend(calendar_notes)
+    else:
+        # Backward-compatible API path for synthetic unit tests only.
+        calendars, calendar_notes = build_segment_calendars(events)
+        meta["calendar_source"] = {
+            "source": "outcomes_csv_fallback_not_for_stage3_2_cli"
+        }
+        warnings_lines.extend(calendar_notes)
     oos = by_event[by_event["segment"] == PRIMARY_SEGMENT].copy()
     oos = oos.sort_values(["ticker", "event_type", "direction"]).reset_index(drop=True)
     bootstrap_rows: List[Dict[str, Any]] = []
@@ -871,6 +998,7 @@ def _write_outputs(target: Path, cfg: Dict[str, Any], meta: Dict[str, Any],
         "pandas": pd.__version__,
         "platform": platform.platform(),
         "input_sha256": meta["input_sha256"],
+        "calendar_source": meta.get("calendar_source", {}),
         "outcomes_rows_read": meta["outcomes_rows"],
         "generated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "runtime_seconds": round(time.time() - started, 2),
@@ -904,14 +1032,12 @@ def _write_outputs(target: Path, cfg: Dict[str, Any], meta: Dict[str, Any],
     warnings_md += [
         "## Ограничения метода",
         "",
-        f"- Торговый календарь MBB: для каждого ticker x segment — ВСЕ даты "
-        f"строк outcomes.csv (любые event_type/direction, включая неполные "
-        f"окна); даты без событий группы остаются в последовательности "
-        f"пустыми элементами; блок {cfg['block_length_days']} "
-        f"последовательных торговых дат календаря; события одной даты "
-        f"переносятся вместе; календарь отдельный по сегментам — пересечение "
-        f"IS/Validation/OOS невозможно. Дни тикера без каких-либо детекций "
-        f"не наблюдаются из outcomes.csv и в календарь не входят.",
+        f"- Календарь MBB построен по датам реальных исходных 5m CSV после "
+        f"той же time_filter, что использовалась Stage 2; даты с барами без "
+        f"детекций включены. Блок — {cfg['block_length_days']} подряд идущих "
+        f"дат с барами; события одной даты переносятся вместе; IS/Validation/OOS "
+        f"разделены теми же глобальными временными границами Stage 2. Дни без "
+        f"баров в исходных CSV не восстанавливаются по внешнему биржевому календарю.",
         f"- Репликации без событий группы (все выбранные даты пусты) не дают "
         f"оценки: исключаются из CI/p-value и учитываются явно в "
         f"replicates_empty / replicates_used bootstrap_results.csv "
@@ -978,12 +1104,12 @@ def _write_outputs(target: Path, cfg: Dict[str, Any], meta: Dict[str, Any],
             f"| {r['status']} |")
     parts += [
         "",
-        "Метод: MBB по ПОЛНОМУ торговому календарю тикера x сегмента "
-        "(все даты строк outcomes.csv; даты без событий группы остаются "
-        "в последовательности пустыми элементами; блок "
-        f"{cfg['block_length_days']} последовательных торговых дат; все "
-        "события даты вместе; календарь отдельный по сегментам — "
-        "пересечение IS/Validation/OOS невозможно); среднее репликации — "
+        "Метод: MBB по календарю дат реальных исходных 5m CSV после "
+        "Stage 2 time_filter (даты с барами без детекций включены; "
+        "внешний биржевой календарь не используется); блок "
+        f"{cfg['block_length_days']} последовательных дат с барами; все "
+        "события даты вместе; сегменты размечены по тем же временным границам "
+        "Stage 2; среднее репликации — "
         "только по выбранным событиям (пустые даты не входят в числитель и "
         "знаменатель; репликации без событий исключаются и учитываются в "
         f"replicates_empty/replicates_used, всего пустых: {n_empty_total}); "
