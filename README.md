@@ -140,7 +140,7 @@ python run_lab.py validate --data-dir D:\data\moex_5m
 ```powershell
 py -3.11 run_robustness.py `
   --report-dir reports/f34e52ec9562 `
-  --calendar-dir "C:\path\to\folder\with\GAZP_5m_LKOH_5m_ROSN_5m_SBER_5m_VTBR_5m"
+  --calendar-dir data/raw
 ```
 
 Stage 3.2 читает готовый отчёт Stage 2 и исходные реальные 5m CSV только для
@@ -149,7 +149,7 @@ Stage 3.2 читает готовый отчёт Stage 2 и исходные р�
 торговые даты без детекций теперь не выпадают из bootstrap-последовательности.
 IS/Validation/OOS размечаются по тем же глобальным временным границам Stage 2.
 Демо-файлы запрещены; исходные CSV открываются только на чтение и проверяются
-по SHA256 в metadata.
+по SHA256 в metadata и сверяются с input_hashes.json исходного Stage 2.
 
 MBB: блок 5 последовательных дат с барами, 2000 репликаций, seed 42;
 перцентильный 95% CI, двусторонний p-value из центрированного bootstrap,
@@ -159,7 +159,7 @@ Benjamini–Hochberg FDR (0.05), межинструментальная и вр�
 положительной зависимости гипотез (PRDS); зависимость событий и пересекающиеся
 горизонты могут её нарушать — при произвольной зависимости FDR не гарантируется.
 
-Stage 2 pipeline повторно не запускается, Stage 2 и исходные CSV не изменяются.
+Stage 2 pipeline повторно не запускается, Stage 2 и исходные CSV не изменяются. Для точного восстановления границ используется data_quality.json Stage 2.
 Результаты — в `robustness_reports/<experiment_id>/`; повторный запуск создаёт
 `<experiment_id>_r2`, `_r3`, …, существующий отчёт Stage 3.1 не перезаписывается.
 Параметры — `config/robustness_settings.json`. Флаги: `--calendar-dir` (обязателен),
