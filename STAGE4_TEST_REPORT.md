@@ -18,7 +18,8 @@
 |---|---|
 | Тестов Stage 1–3 (существующие, не изменялись) | **178** |
 | Тестов Stage 4 (`tests/test_trade_mechanics.py`) | **81** |
-| Всего тестов | **259** |
+| Новых тестов автономного верификатора (CORRECTION 03) | **6** |
+| Всего после CORRECTION 03 | **265 ожидается** |
 | Ошибок (failed) | **0** |
 | Пропусков (skipped) | **0** |
 | Ошибок сбора (collection errors) | **0** |
@@ -40,7 +41,7 @@ test_data_quality_timestamps 5, test_data_validation 10, test_event_study 7,
 test_event_study_continuity 7, test_features 11, test_loader_time_column 11,
 test_market_events 13, test_pipeline_end_to_end 9, test_reporting_fixes 4,
 test_robustness 28, test_segment_boundaries 13, test_session_policy 21,
-test_statistics 10, test_statistics_pooled 11) + test_trade_mechanics 72.
+test_statistics 10, test_statistics_pooled 11) + test_trade_mechanics 81. Отдельно добавлен `tests/test_verify_correction02.py` (6 тестов CORRECTION 03).
 Существующие тесты Stage 1–3 не удалялись и не ослаблялись.
 
 Примечание к версии v1.0.0: в предыдущем отчёте фигурировали числа 234 и 236 —
@@ -48,7 +49,8 @@ test_statistics 10, test_statistics_pooled 11) + test_trade_mechanics 72.
 (58 → 60 тестов Stage 4 при базе 3df84e85, до слияния Stage 3 v1.1 в набор).
 CORRECTION 02 (база `415b98c`) добавил 9 регрессионных тестов
 согласованности diagnostics + тест guard: 178 + 81 = 259. Числа сняты с
-реального прогона, не подгонялись.
+реального прогона, не подгонялись. CORRECTION 03 добавляет 6 тестов самого
+автономного CSV-верификатора; их выполнение ожидает локальной проверки.
 
 ## 2. Соответствие обязательным проверкам ТЗ Stage 4 (раздел 13)
 
