@@ -1083,3 +1083,257 @@ class TestSourceProtectionDataOrigin:
         summary = validate_inputs(report, tmp_path / "raw", cfg)  # не бросает
         assert summary["data_origin"]["TEST"] == "real"
         assert summary["source_protection"]["sha256_against_stage2_manifest"] is True
+
+
+# ------------------------------- CORRECTION 02: согласованность diagnostics
+
+class TestDiagnosticsConsistency:
+    """CORRECTION 02: execution diagnostics согласованы с фактическими сделками.
+
+    Первопричина бага: в run_experiment (simulation.py) счётчики Diagnostics
+    пересоздавались и перезаписывали словарь на каждом тикере — выживали
+    счётчики только последнего тикера (fills == 2*n_trades последнего тикера
+    вместо суммы по всем). Тесты проверяют реальные функции проекта:
+    run_combo_on_ticker, run_experiment, verify_diagnostics_consistency,
+    run_and_report (CSV на диске).
+    """
+
+    def _ctx_multi(self, tmp_path, rows_by_ticker):
+        from research.trade_mechanics.market_data import (load_stage2_report,
+                                                          prepare_market_data)
+        report = fx.build_stage2_report(tmp_path, rows_by_ticker)
+        stage2 = load_stage2_report(report)
+        bars, ctx = prepare_market_data(tmp_path / "raw", stage2)
+        return stage2, bars, ctx
+
+    def _solo_diag(self, combo, ctx, ticker, seg, letter="A"):
+        """Прогон одного тикера тем же кодом run_combo_on_ticker (как в run_experiment)."""
+        from research.trade_mechanics.execution import CostModel
+        from research.trade_mechanics.simulation import run_combo_on_ticker
+        ev = ctx.events[ctx.events["ticker"] == ticker]
+        ev_ts = ev[ev["segment"] == seg]
+        diag = Diagnostics()
+        if len(ev_ts) == 0:
+            return diag
+        _, _, d = run_combo_on_ticker(combo, ticker, ctx.bars[ticker],
+                                      ev_ts, CostModel(), diag)
+        return d
+
+    def test_single_trade_two_fills(self):
+        """Одна завершённая сделка -> ровно два заполнения (вход + выход)."""
+        rows = [_b("10:00", 100.0, 100.5, 99.5, 100.0),
+                _b("10:05", 100.2, 100.6, 99.9, 100.4),
+                _b("10:10", 100.1, 100.3, 98.8, 99.0)]
+        trades, _, diag = _run_one_trade(rows, Combo("T", sl_mult=1.0))
+        assert len(trades) == 1
+        assert diag.fills == 2  # открытие + закрытие
+        exits = (diag.stop_hit_exits + diag.stop_gap_open_exits
+                 + diag.forced_segment_exits + diag.forced_data_exits)
+        assert exits == 1  # ровно один выход
+
+    def test_fills_two_times_trades_per_combo_segment(self, tmp_path):
+        """Несколько сделок в одной комбинации и сегменте: fills == 2*n_trades."""
+        _, _, ctx = self._ctx_multi(tmp_path, {"TEST": fx.generate_week("TEST")})
+        cfg = load_stage4_settings(tmp_path / "absent.json")
+        from research.trade_mechanics.simulation import run_experiment
+        res = run_experiment("A", ctx, cfg)
+        n_by = {}
+        for t in res["trades"]:
+            n_by[(t.combo_id, t.segment)] = n_by.get((t.combo_id, t.segment), 0) + 1
+        assert len(n_by) > 0
+        for (cid, seg), d in res["diagnostics"].items():
+            n = n_by.get((cid, seg), 0)
+            assert d.fills == 2 * n, (cid, seg, d.fills, n)
+            assert (d.stop_hit_exits + d.stop_gap_open_exits
+                    + d.forced_segment_exits + d.forced_data_exits) == n
+
+    def test_multiple_segments_isolated(self, tmp_path):
+        """Сегменты независимы: счётчики per (combo, segment) раздельны."""
+        _, _, ctx = self._ctx_multi(tmp_path, {"TEST": fx.generate_week("TEST")})
+        from research.trade_mechanics.simulation import run_experiment
+        res = run_experiment("A", ctx, load_stage4_settings(tmp_path / "a.json"))
+        trades_by_seg = {}
+        for t in res["trades"]:
+            trades_by_seg.setdefault((t.combo_id, t.segment), 0)
+            trades_by_seg[(t.combo_id, t.segment)] += 1
+        segs_with_trades = {seg for (_, seg) in trades_by_seg}
+        assert segs_with_trades == {"is", "val", "oos"}
+        for (cid, seg), d in res["diagnostics"].items():
+            n = trades_by_seg.get((cid, seg), 0)
+            assert d.fills == 2 * n, (cid, seg)
+
+    def test_multiple_combos_consistent(self, tmp_path):
+        """Несколько комбинаций: тождество для всех комбинаций A и B."""
+        _, _, ctx = self._ctx_multi(tmp_path, {"TEST": fx.generate_week("TEST")})
+        from research.trade_mechanics.simulation import run_experiment
+        cfg = load_stage4_settings(tmp_path / "a.json")
+        n_a = len(experiment_combos("A"))
+        n_b = len(experiment_combos("B"))
+        assert n_a == 4 and n_b == 12  # A: 4 SL; B: 4 SL x 3 BE/trail
+        for letter in ("A", "B"):
+            res = run_experiment(letter, ctx, cfg)
+            n_by = {}
+            for t in res["trades"]:
+                n_by[(t.combo_id, t.segment)] = \
+                    n_by.get((t.combo_id, t.segment), 0) + 1
+            assert set(res["diagnostics"]) >= set(n_by)
+            for (cid, seg), d in res["diagnostics"].items():
+                n = n_by.get((cid, seg), 0)
+                assert d.fills == 2 * n, (letter, cid, seg, d.fills, n)
+                assert (d.stop_hit_exits + d.stop_gap_open_exits
+                        + d.forced_segment_exits + d.forced_data_exits) == n
+
+    def test_multi_ticker_aggregation_equals_sum(self, tmp_path):
+        """Агрегация по тикерам = сумма solo-прогонов (ничего не потеряно)."""
+        rows_by = {t: fx.generate_week(t) for t in ("AAA", "BBB", "CCC")}
+        _, _, ctx = self._ctx_multi(tmp_path, rows_by)
+        from research.trade_mechanics.simulation import run_experiment
+        res = run_experiment("A", ctx, load_stage4_settings(tmp_path / "a.json"))
+        tickers = sorted(ctx.bars)
+        assert tickers == ["AAA", "BBB", "CCC"]
+        for combo in experiment_combos("A"):
+            for seg in ("is", "val", "oos"):
+                solos = [self._solo_diag(combo, ctx, t, seg) for t in tickers]
+                d = res["diagnostics"][(combo.combo_id, seg)]
+                for field in ("fills", "stop_hit_exits", "stop_gap_open_exits",
+                              "forced_segment_exits", "forced_data_exits",
+                              "be_activations", "trail_activations",
+                              "trail_updates", "ambiguous_same_bar_update_exits",
+                              "slippage_fills"):
+                    assert getattr(d, field) == sum(getattr(s, field) for s in solos), \
+                        (combo.combo_id, seg, field)
+                for field in ("total_commission", "total_slippage_cost",
+                              "total_spread_cost"):
+                    assert getattr(d, field) == pytest.approx(
+                        sum(getattr(s, field) for s in solos), abs=1e-12)
+
+    def test_no_last_ticker_overwrite(self, tmp_path):
+        """Счётчики не перезаписываются при переходе между тикерами.
+
+        Регрессионный страж бага v1.0.x: ранее выживали счётчики только
+        последнего тикера. Если у последнего тикера (CCC) меньше сделок, чем
+        в сумме, старый код дал бы fills = 2*n(CCC) < 2*n(total).
+        """
+        rows_by = {t: fx.generate_week(t) for t in ("AAA", "BBB", "CCC")}
+        _, _, ctx = self._ctx_multi(tmp_path, rows_by)
+        from research.trade_mechanics.simulation import run_experiment
+        res = run_experiment("A", ctx, load_stage4_settings(tmp_path / "a.json"))
+        n_by_ticker = {}
+        for t in res["trades"]:
+            n_by_ticker[t.ticker] = n_by_ticker.get(t.ticker, 0) + 1
+        for t in sorted(ctx.bars):
+            assert n_by_ticker.get(t, 0) > 0, f"{t}: нет сделок в фикстуре"
+        total_by = {}
+        for t in res["trades"]:
+            total_by[(t.combo_id, t.segment)] = \
+                total_by.get((t.combo_id, t.segment), 0) + 1
+        checked = 0
+        for (cid, seg), d in res["diagnostics"].items():
+            n = total_by.get((cid, seg), 0)
+            if n == 0:
+                continue
+            last_solo = self._solo_diag(experiment_combos("A")[0], ctx,
+                                        "CCC", seg)
+            # solo последнего тикера строго меньше суммы (>=2 тикера торгуют)
+            solo_same_combo = None
+            for combo in experiment_combos("A"):
+                if combo.combo_id == cid:
+                    solo_same_combo = self._solo_diag(combo, ctx, "CCC", seg)
+            if solo_same_combo is not None and solo_same_combo.fills < 2 * n:
+                assert d.fills != solo_same_combo.fills  # старый баг дал бы это
+            assert d.fills == 2 * n
+            checked += 1
+        assert checked > 0
+
+    def test_diagnostics_csv_matches_trade_results_csv(self, tmp_path):
+        """execution_diagnostics.csv согласован с trade_results.csv на диске."""
+        from research.trade_mechanics.market_data import (load_stage2_report,
+                                                          prepare_market_data)
+        from research.trade_mechanics.reporting import run_and_report
+        from research.trade_mechanics.simulation import run_experiment
+        report = fx.build_stage2_report(tmp_path, {"TEST": fx.generate_week("TEST")})
+        stage2 = load_stage2_report(report)
+        bars, ctx = prepare_market_data(tmp_path / "raw", stage2)
+        cfg = load_stage4_settings(tmp_path / "a.json")
+        res = run_experiment("A", ctx, cfg)
+        target = run_and_report("A", ctx, cfg, res, 0.0,
+                                {"TEST_5m.csv": "synthetic"},
+                                tmp_path / "tm_reports")
+        import csv as _csv
+        tr = list(_csv.DictReader(open(target / "trade_results.csv",
+                                       encoding="utf-8")))
+        dg = list(_csv.DictReader(open(target / "execution_diagnostics.csv",
+                                       encoding="utf-8")))
+        n_by = {}
+        for r in tr:
+            n_by[(r["combo_id"], r["segment"])] = \
+                n_by.get((r["combo_id"], r["segment"]), 0) + 1
+        assert len(tr) > 0 and len(dg) == 12  # 4 combos x 3 segments
+        for r in dg:
+            key = (r["combo_id"], r["segment"])
+            n = n_by.get(key, 0)
+            assert int(r["fills"]) == 2 * n, (key, r["fills"], n)
+            assert (int(r["stop_hit_exits"]) + int(r["stop_gap_open_exits"])
+                    + int(r["forced_segment_exits"])
+                    + int(r["forced_data_exits"])) == n
+
+    def test_summary_matches_trade_rows(self, tmp_path):
+        """experiment_summary.csv: n_trades == числу строк trade_results."""
+        from research.trade_mechanics.market_data import (load_stage2_report,
+                                                          prepare_market_data)
+        from research.trade_mechanics.reporting import run_and_report
+        from research.trade_mechanics.simulation import run_experiment
+        report = fx.build_stage2_report(tmp_path, {"TEST": fx.generate_week("TEST")})
+        stage2 = load_stage2_report(report)
+        bars, ctx = prepare_market_data(tmp_path / "raw", stage2)
+        cfg = load_stage4_settings(tmp_path / "a.json")
+        res = run_experiment("A", ctx, cfg)
+        target = run_and_report("A", ctx, cfg, res, 0.0,
+                                {"TEST_5m.csv": "synthetic"},
+                                tmp_path / "tm_reports")
+        import csv as _csv
+        tr = list(_csv.DictReader(open(target / "trade_results.csv",
+                                       encoding="utf-8")))
+        sm = list(_csv.DictReader(open(target / "experiment_summary.csv",
+                                       encoding="utf-8")))
+        n_by = {}
+        exit_by = {}
+        for r in tr:
+            key = (r["combo_id"], r["segment"])
+            n_by[key] = n_by.get(key, 0) + 1
+            e = exit_by.setdefault(key, {"exit_stop_hit": 0,
+                                         "exit_stop_gap_open": 0,
+                                         "exit_forced_segment": 0,
+                                         "exit_forced_data": 0})
+            reason = {"stop_hit": "exit_stop_hit",
+                      "stop_gap_open": "exit_stop_gap_open",
+                      "forced_end_of_segment": "exit_forced_segment",
+                      "forced_end_of_data": "exit_forced_data"}[r["exit_reason"]]
+            e[reason] += 1
+        assert len(sm) == 12
+        for r in sm:
+            key = (r["combo_id"], r["segment"])
+            assert int(r["n_trades"]) == n_by.get(key, 0), key
+            for col, cnt in exit_by.get(key, {}).items():
+                assert int(r[col]) == cnt, (key, col)
+
+    def test_consistency_guard_fail_closed(self):
+        """verify_diagnostics_consistency: расхождение -> fail closed."""
+        from research.trade_mechanics.simulation import verify_diagnostics_consistency
+        rows = [_b("10:00", 100.0, 100.5, 99.5, 100.0),
+                _b("10:05", 100.2, 100.6, 99.9, 100.4),
+                _b("10:10", 100.1, 100.3, 98.8, 99.0)]
+        trades, _, diag = _run_one_trade(rows, Combo("T", sl_mult=1.0))
+        # корректные счётчики -> без исключения
+        verify_diagnostics_consistency(trades, {("T", "is"): diag})
+        # сломанный fills -> отказ с указанием комбинации и сегмента
+        broken = Diagnostics(fills=diag.fills - 1, stop_hit_exits=diag.stop_hit_exits)
+        with pytest.raises(TradeMechanicsError, match="T/is"):
+            verify_diagnostics_consistency(trades, {("T", "is"): broken})
+        # сломанная сумма выходов -> отказ
+        broken2 = Diagnostics(fills=2, stop_hit_exits=0)
+        with pytest.raises(TradeMechanicsError, match="сумма выходов"):
+            verify_diagnostics_consistency(trades, {("T", "is"): broken2})
+        # отсутствующая запись -> отказ
+        with pytest.raises(TradeMechanicsError, match="отсутствует запись"):
+            verify_diagnostics_consistency(trades, {})

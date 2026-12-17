@@ -197,6 +197,48 @@ def run_combo_on_ticker(combo: Combo, ticker: str, ticker_bars,
     return trades, exclusions, diag
 
 
+def verify_diagnostics_consistency(trades: List[TradeRecord],
+                                   diagnostics: Dict[Tuple[str, str], Diagnostics]
+                                   ) -> None:
+    """CORRECTION 02: структурные тождества диагностик (fail closed).
+
+    Каждая завершённая сделка = ровно два исполнения (вход + выход) и ровно
+    один выход одной из четырёх категорий (stop_hit / stop_gap_open /
+    forced_segment / forced_data; принудительное закрытие на конце блока или
+    данных — тоже выход с заполнением). Поэтому для каждой комбинации и
+    сегмента обязаны выполняться:
+      fills == 2 * n_trades
+      stop_hit_exits + stop_gap_open_exits + forced_segment_exits
+        + forced_data_exits == n_trades
+    Остальные счётчики (ambiguous_same_bar_update_exits, be_activations,
+    trail_activations, trail_updates) — маркеры, пересекающиеся с категориями
+    выходов, в тождество не входят. Аварийное прерывание прогона не попадает
+    в отчёт (fail closed до создания каталога результатов), поэтому исключений
+    из правила нет.
+    """
+    n_trades: Dict[Tuple[str, str], int] = {}
+    for t in trades:
+        key = (t.combo_id, t.segment)
+        n_trades[key] = n_trades.get(key, 0) + 1
+    errors: List[str] = []
+    for key in sorted(set(n_trades) | set(diagnostics)):
+        d = diagnostics.get(key)
+        if d is None:
+            errors.append(f"{key[0]}/{key[1]}: отсутствует запись diagnostics")
+            continue
+        n = n_trades.get(key, 0)
+        if d.fills != 2 * n:
+            errors.append(f"{key[0]}/{key[1]}: fills={d.fills} != 2*n_trades={2 * n}")
+        exits = (d.stop_hit_exits + d.stop_gap_open_exits
+                 + d.forced_segment_exits + d.forced_data_exits)
+        if exits != n:
+            errors.append(f"{key[0]}/{key[1]}: сумма выходов={exits} != n_trades={n}")
+    if errors:
+        raise TradeMechanicsError(
+            "несогласованность execution diagnostics (fail closed): "
+            + " | ".join(errors))
+
+
 def run_experiment(letter: str, ctx, cfg: Dict[str, Any]
                    ) -> Dict[str, Any]:
     """Прогон одного эксперимента: все комбинации x тикеры x сегменты.
@@ -230,14 +272,18 @@ def run_experiment(letter: str, ctx, cfg: Dict[str, Any]
             ev_t = ctx.events[ctx.events["ticker"] == ticker]
             for seg in segments:
                 ev_ts = ev_t[ev_t["segment"] == seg]
-                diag = Diagnostics()
-                diagnostics[(combo.combo_id, seg)] = diag
+                # CORRECTION 02: одна diagnostics на (combo, seg), НАКАПЛИВАЕТСЯ
+                # по всем тикерам (ранее пересоздавалась на каждом тикере и
+                # перезаписывала словарь — выживали счётчики только последнего
+                # тикера, fills не соответствовали 2*n_trades).
+                diag = diagnostics.setdefault((combo.combo_id, seg), Diagnostics())
                 if len(ev_ts) == 0:
                     continue
                 t, e, _ = run_combo_on_ticker(combo, ticker, ticker_bars,
                                               ev_ts, costs, diag)
                 trades.extend(t)
                 exclusions.extend(e)
+    verify_diagnostics_consistency(trades, diagnostics)
     return {"letter": str(letter).upper(), "combos": combos,
             "trades": trades, "exclusions": exclusions,
             "diagnostics": diagnostics}

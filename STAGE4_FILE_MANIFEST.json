@@ -1,6 +1,6 @@
 {
-  "generated_utc": "2026-12-17T16:11:53Z",
-  "stage": "stage4-1.0.1 (CORRECTION 01)",
+  "generated_utc": "2026-12-17T18:38:52Z",
+  "stage": "stage4-1.0.2 (CORRECTION 02)",
   "zip_layout": "без вложенной корневой папки; распаковывать в корень MOEX-STRATEGY-LAB",
   "not_included": [
     ".git",
@@ -16,7 +16,7 @@
       "purpose": "пакет Stage 4: версия stage4-1.0.0, назначение",
       "exists": true,
       "bytes": 1961,
-      "sha256": "276d976b0891ef1a0a5046ebd5e2e5d9a0f42997621214217fa8d0054f923638",
+      "sha256": "1ee52c11c770318ce95b4e9332958c4bf58a4c0af5dcd511b10d4c569119736e",
       "category": "code"
     },
     {
@@ -63,8 +63,8 @@
       "path": "research/trade_mechanics/simulation.py",
       "purpose": "жизненный цикл сделки, MAE/MFE, прогон комбинации и оркестратор эксперимента",
       "exists": true,
-      "bytes": 14548,
-      "sha256": "c62c5b9809efd280287c7cc8a6ace3f77ae0563b513d80da58f5c5fbdecdaed5",
+      "bytes": 17490,
+      "sha256": "5e9c4536a86e68b1492ffe0949d0455f80fd25527381c4efbe551411cb625405",
       "category": "code"
     },
     {
@@ -119,8 +119,8 @@
       "path": "tests/test_trade_mechanics.py",
       "purpose": "58 тестов: данные, вход, SL, BE, trailing, исполнение, метрики, интеграция, CLI, безопасность",
       "exists": true,
-      "bytes": 59443,
-      "sha256": "a9e3066fa6c7b9f24d4bd61ca8dc6e4c101aa5167b106b84999e38b01a85e97e",
+      "bytes": 74101,
+      "sha256": "48c373617e479c80e794eda87f2d5fce4d147b0cb6e983b2166934c9440d7338",
       "category": "code"
     },
     {
@@ -143,16 +143,16 @@
       "path": "STAGE4_IMPLEMENTATION_REPORT.md",
       "purpose": "отчёт реализации: архитектура, файлы, решения",
       "exists": true,
-      "bytes": 10158,
-      "sha256": "7388aeae9d26ef331efd67059a85a41064a27d643fa5e2fc9b32ecb76e51f4c2",
+      "bytes": 11243,
+      "sha256": "bc8312c6b6d88480546e3e3cc255bc1d775ddc980038da5f263e1aece18122de",
       "category": "doc"
     },
     {
       "path": "STAGE4_FILE_MANIFEST.json",
       "purpose": "этот машиночитаемый манифест",
       "exists": true,
-      "bytes": 8174,
-      "sha256": "1f05fbb8e91ff9a2c1c107790926698dc478189e79b9496f95aa1a0f9ac1b320",
+      "bytes": 9061,
+      "sha256": "567f52cadfe138c6749498d43df41188d5012e48c8c4d9257fe192813c14e52e",
       "category": "config"
     },
     {
@@ -160,7 +160,7 @@
       "purpose": "SHA256 защищённых файлов Stage 1-3 до работы Stage 4",
       "exists": true,
       "bytes": 4714,
-      "sha256": "56491e1316171f0373d0b322d0a16ff1eff25b98e9196720f485f7fc13bdea21",
+      "sha256": "60e5b5d004c247c72c10ece647cfe9b22f78ed8de7c8a6be79c62ba7c4c85549",
       "category": "config"
     },
     {
@@ -168,39 +168,57 @@
       "purpose": "SHA256 защищённых файлов Stage 1-3 после работы Stage 4",
       "exists": true,
       "bytes": 4714,
-      "sha256": "4727eec2e2787ed68057ecccc3561dd1234e26147804037f3d8f2117273d1273",
+      "sha256": "51b248b6885286c6292a4b216a71012f091c73384c2d57525434a2511895de34",
       "category": "config"
     },
     {
       "path": "STAGE4_TEST_REPORT.md",
       "purpose": "отчёт о тестировании Stage 4",
       "exists": true,
-      "bytes": 13336,
-      "sha256": "83c2af2e3a3acd3a788ae148a32c2682cb173a4318983a9a6619699b42103b93",
+      "bytes": 14981,
+      "sha256": "27d70824590af7660b93a2b7e55af4aa36afc46f4b2fc128a57b3ab53a4648cc",
       "category": "doc"
     }
   ],
   "modified_existing_files": [],
   "modified_note": "Существующие файлы Stage 1-3 не изменялись; подтверждение - STAGE4_SHA256_BEFORE.json / STAGE4_SHA256_AFTER.json (совпадают).",
   "protected_files_count": 43,
-  "correction_01": {
-    "base_commit": "679bad74b8effd1b703a1d9ecd38a33740c44218",
-    "version_before": "stage4-1.0.0",
-    "version_after": "stage4-1.0.1",
+  "correction_02": {
+    "base_commit": "415b98cd91400cfecf00efdfecfa06befc097875",
+    "version_before": "stage4-1.0.1",
+    "version_after": "stage4-1.0.2",
+    "root_cause": "run_experiment (simulation.py): Diagnostics пересоздавались и перезаписывали словарь на каждом тикере — выживали счётчики только последнего тикера",
+    "fix": "setdefault-накопление по тикерам + fail-closed verify_diagnostics_consistency (fills == 2*n_trades; сумма 4 категорий выходов == n_trades)",
     "changed_files": [
+      "research/trade_mechanics/simulation.py",
       "research/trade_mechanics/__init__.py",
-      "research/trade_mechanics/market_data.py",
-      "research/trade_mechanics/validation.py",
-      "research/trade_mechanics/reporting.py",
       "tests/test_trade_mechanics.py",
       "STAGE4_TEST_REPORT.md",
       "STAGE4_IMPLEMENTATION_REPORT.md",
       "STAGE4_FILE_MANIFEST.json",
       "STAGE4_SHA256_BEFORE.json",
       "STAGE4_SHA256_AFTER.json",
-      "STAGE4_CORRECTION_01_REPORT.md"
+      "STAGE4_CORRECTION_02_REPORT.md",
+      "verify_correction02.py"
     ],
-    "zip_contents": "только изменённые/новые файлы; неизменённые файлы v1.0.0 не включены",
+    "trades_before_after": {
+      "A": [
+        5288,
+        5288
+      ],
+      "B": [
+        32810,
+        32810
+      ],
+      "C": [
+        105442,
+        105442
+      ],
+      "D": [
+        390543,
+        390543
+      ]
+    },
     "protected_files": {
       "before": 43,
       "after": 43,

@@ -114,3 +114,16 @@ Stage 2 отчёт (--report-dir)          исходные 5m CSV (--data-dir)
 3. Блок `source_protection` в metadata прогона и в сводке `validate`; версия
    Stage 4 → `stage4-1.0.1`; +12 тестов; отчёт о тестировании переписан с
    точными числами (178 Stage 1–3 + 72 Stage 4 = 250).
+
+## 6. CORRECTION 02 (v1.0.2): согласованность execution diagnostics
+
+Исправлено накопление счётчиков Diagnostics в `run_experiment`
+(research/trade_mechanics/simulation.py): ранее счётчики пересоздавались и
+перезаписывали словарь на каждом тикере — в execution_diagnostics.csv
+попадали значения только последнего тикера (fills = 2*n_trades последнего
+тикера вместо суммы). Теперь одна запись на (combo, segment) накапливает
+все тикеры; добавлена fail-closed проверка `verify_diagnostics_consistency`
+(fills == 2*n_trades; сумма четырёх категорий выходов == n_trades).
+Сделки/метрики не изменены (байт-в-байт сравнение до/после — см.
+STAGE4_CORRECTION_02_REPORT.md, раздел 4). Детали, тесты и ограничения —
+в STAGE4_CORRECTION_02_REPORT.md.

@@ -1,4 +1,4 @@
-# STAGE 4 — Test Report (Trade Mechanics Research, v1.0.1 / CORRECTION 01)
+# STAGE 4 — Test Report (Trade Mechanics Research, v1.0.2 / CORRECTION 02)
 
 **Дата:** 2026-12-17 · **База:** commit `679bad74b8effd1b703a1d9ecd38a33740c44218`
 **Среда тестирования (фактическая):** Linux x86_64
@@ -17,8 +17,8 @@
 | Показатель | Значение |
 |---|---|
 | Тестов Stage 1–3 (существующие, не изменялись) | **178** |
-| Тестов Stage 4 (`tests/test_trade_mechanics.py`) | **72** |
-| Всего тестов | **250** |
+| Тестов Stage 4 (`tests/test_trade_mechanics.py`) | **81** |
+| Всего тестов | **259** |
 | Ошибок (failed) | **0** |
 | Пропусков (skipped) | **0** |
 | Ошибок сбора (collection errors) | **0** |
@@ -28,10 +28,10 @@
 
 ```bash
 python -m pytest -q -p no:cacheprovider
-# → 250 passed in 27.81s (и повторно 250 passed в контрольном прогоне)
+# → 259 passed (после CORRECTION 02; в CORRECTION 01 было 250 passed)
 
 python -m pytest -q -p no:cacheprovider -W error::FutureWarning
-# → 250 passed (строгий режим: любое FutureWarning = ошибка; предупреждений нет)
+# → 259 passed (строгий режим: любое FutureWarning = ошибка; предупреждений нет)
 ```
 
 Разбивка собранных тестов по файлам (pytest `--collect-only -q`): 16 файлов
@@ -46,8 +46,9 @@ test_statistics 10, test_statistics_pooled 11) + test_trade_mechanics 72.
 Примечание к версии v1.0.0: в предыдущем отчёте фигурировали числа 234 и 236 —
 это промежуточные состояния набора тестов во время разработки поставки
 (58 → 60 тестов Stage 4 при базе 3df84e85, до слияния Stage 3 v1.1 в набор).
-Настоящий отчёт отражает фактический финальный набор на базе `679bad74`:
-178 + 72 = 250. Числа сняты с реального прогона, не подгонялись.
+CORRECTION 02 (база `415b98c`) добавил 9 регрессионных тестов
+согласованности diagnostics + тест guard: 178 + 81 = 259. Числа сняты с
+реального прогона, не подгонялись.
 
 ## 2. Соответствие обязательным проверкам ТЗ Stage 4 (раздел 13)
 
@@ -136,6 +137,24 @@ test_statistics 10, test_statistics_pooled 11) + test_trade_mechanics 72.
 | origin: неизвестный — отказ | `::test_origin_unknown_fails` |
 | origin: неиспользуемый demo рядом с real не мешает | `::test_unused_demo_file_does_not_block` |
 
+### CORRECTION 02 — согласованность execution diagnostics (9 + guard)
+| Требование | Тест (`TestDiagnosticsConsistency`) |
+|---|---|
+| одна завершённая сделка → два заполнения | `test_single_trade_two_fills` |
+| несколько сделок в одной комбинации/сегменте | `test_fills_two_times_trades_per_combo_segment` |
+| несколько тикеров | `test_multi_ticker_aggregation_equals_sum` |
+| несколько сегментов | `test_multiple_segments_isolated` |
+| несколько комбинаций | `test_multiple_combos_consistent` |
+| корректная агрегация | `test_multi_ticker_aggregation_equals_sum` (== сумме solo-прогонов) |
+| diagnostics ↔ trade_results.csv | `test_diagnostics_csv_matches_trade_results_csv` |
+| счётчики не перезаписываются между тикерами | `test_no_last_ticker_overwrite` |
+| n_trades summary == строкам сделок | `test_summary_matches_trade_rows` |
+| guard verify_diagnostics_consistency | `test_consistency_guard_fail_closed` |
+
+Первопричина несоответствия `fills` и сравнение до/после — в
+STAGE4_CORRECTION_02_REPORT.md: перезапись счётчиков последним тикером в
+`run_experiment` (simulation.py), исправлено накоплением + fail-closed guard.
+
 ### Безопасность и интеграция
 | Требование | Тест |
 |---|---|
@@ -159,7 +178,9 @@ neutral 6 374); границы IS/VAL/OOS сверены с метками outco
 
 Прогон v1.0.1 с новой защитой: `validate` — OK (5 выбранных CSV сверены
 с manifest Stage 2, все data_origin='real'); `run --experiment A` — 5 288
-сделок, идентично v1.0.0 (исследовательская логика не изменена); metadata
+сделок, идентично v1.0.0/v1.0.1 (исследовательская логика не изменена;
+CORRECTION 02: trade_results/summary/comparisons байт-в-байт идентичны
+dо/после, исправлены только diagnostics); metadata
 содержит блок `source_protection` (verified_files c SHA256 каждого CSV).
 Тампер-проверка на реальных данных: добавление байта в LKOH_5m.csv → отказ
 с указанием тикера, файла, manifest-записи, ожидаемого и фактического SHA256;
