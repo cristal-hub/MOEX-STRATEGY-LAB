@@ -59,7 +59,8 @@ def main(argv=None) -> int:
           f"групп OOS: {int((result['by_event']['segment'] == 'oos').sum())}; "
           f"в семействе FDR: {result['n_family']}; "
           f"прошло FDR: {result['n_passed']}; недостаточных: {result['n_insufficient']}")
-    print(f"[stage3] календарь: {result["meta"].get("calendar_source", {}).get("source", "unknown")}")
+    calendar_source = result["meta"].get("calendar_source", {}).get("source", "unknown")
+    print(f"[stage3] календарь: {calendar_source}")
     print(f"[stage3] результаты: {out}")
     print("[stage3] статусы — исследовательские метки, не торговые сигналы.")
     return 0
