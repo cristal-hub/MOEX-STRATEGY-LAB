@@ -271,6 +271,14 @@ def load_stage2_inputs(report_dir: Path, cfg: Dict[str, Any]) -> Tuple[pd.DataFr
     else:
         meta["stage2_included_tickers"] = []
 
+    try:
+        input_hash_doc = json.loads(
+            (report_dir / "input_hashes.json").read_text(encoding="utf-8"))
+        meta["stage2_source_file_hashes"] = input_hash_doc.get("files", {})
+    except (json.JSONDecodeError, AttributeError) as exc:
+        raise RobustnessError(
+            f"{report_dir / 'input_hashes.json'}: не удалось прочитать SHA256 исходных файлов: {exc}") from exc
+
     meta["horizon"] = horizon
     meta["ret_col"] = ret_col
     meta["win_col"] = win_col
@@ -351,6 +359,7 @@ def build_segment_calendars(events: pd.DataFrame) -> Tuple[Dict[Tuple[str, str],
 def build_source_segment_calendars(
     calendar_dir: Path, events: pd.DataFrame, settings: Dict[str, Any],
     ticker_list: Optional[List[str]] = None,
+    expected_file_hashes: Optional[Dict[str, str]] = None,
 ) -> Tuple[Dict[Tuple[str, str], List[Any]], Dict[str, Any], List[str]]:
     """Build ticker x segment calendars from original real 5m bar CSVs.
 
@@ -468,11 +477,26 @@ def build_source_segment_calendars(
         ticker: loaded[ticker].attrs.get("source_file", "") for ticker in tickers
     }
     file_hashes = {}
+    expected_file_hashes = expected_file_hashes or {}
     for ticker, filename in selected_files.items():
         path = raw_dir / filename
         if not path.is_file():
             raise RobustnessError(f"не удалось проверить исходный файл календаря: {path}")
-        file_hashes[ticker] = sha256_file(path)
+        actual_hash = sha256_file(path)
+        matches = {
+            str(digest) for source_path, digest in expected_file_hashes.items()
+            if Path(str(source_path)).name.lower() == str(filename).lower()
+        }
+        if len(matches) != 1:
+            raise RobustnessError(
+                f"{ticker}: в input_hashes.json Stage 2 нет однозначной записи "
+                f"для исходного файла {filename}; нельзя подтвердить идентичность данных")
+        expected_hash = next(iter(matches))
+        if actual_hash.lower() != expected_hash.lower():
+            raise RobustnessError(
+                f"{ticker}: SHA256 исходного файла {filename} не совпадает "
+                "с input_hashes.json Stage 2; используется не тот или изменённый CSV")
+        file_hashes[ticker] = actual_hash
 
     calendar_meta = {
         "source": "real_5m_csv_after_stage2_time_filter",
@@ -741,7 +765,8 @@ def analyze_report(report_dir: Path, cfg: Optional[Dict[str, Any]] = None,
                 "набор тикеров, определявший границы IS/Validation/OOS")
         calendars, calendar_meta, calendar_notes = build_source_segment_calendars(
             calendar_dir, events, meta["config_snapshot"].get("settings", {}),
-            ticker_list=meta.get("stage2_included_tickers") or None)
+            ticker_list=meta.get("stage2_included_tickers") or None,
+            expected_file_hashes=meta.get("stage2_source_file_hashes", {}))
         meta["calendar_source"] = calendar_meta
         warnings_lines.extend(calendar_notes)
     else:
