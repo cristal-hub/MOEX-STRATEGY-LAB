@@ -18,10 +18,10 @@ run_metadata.json, input_hashes.json) и оценивает устойчивос
    объединяются: каждый тикер — отдельная единица анализа.
 4. Неопределённость: Moving Block Bootstrap (MBB) по торговым датам
    (Europe/Moscow дата события):
-     * для каждого ticker x segment строится ПОЛНЫЙ хронологический
-       торговый календарь: ВСЕ даты, встречающиеся в строках outcomes.csv
-       этого тикера и сегмента (любые event_type/direction, включая события
-       с неполным окном); календарь строится отдельно по каждому сегменту,
+     * в CLI Stage 3.2 для каждого ticker x segment строится календарь по
+       датам реальных исходных 5m CSV после применения той же time_filter,
+       что использовалась Stage 2; даты с барами без детекций включаются;
+       границы IS/Validation/OOS повторяются из config_snapshot Stage 2;
        пересечение IS/Validation/OOS невозможно по построению;
      * per_date исследуемой группы строится ПО ЭТОМУ КАЛЕНДАРЮ: дата с
        событиями группы — массив study_return; дата без событий группы —
@@ -46,9 +46,8 @@ run_metadata.json, input_hashes.json) и оценивает устойчивос
      * bootstrap выполняется отдельно по каждому тикеру и группе и только
        внутри сегмента группы;
      * IID-bootstrap по строкам не используется.
-     Ограничение: outcomes.csv содержит только даты с детекциями — дни
-     тикера без каких-либо событий не наблюдаются из файла и в календарь
-     не входят (фиксируется в warnings.md).
+     Ограничение: дни без баров в исходных CSV не восстанавливаются по
+     внешнему биржевому календарю (фиксируется в warnings.md).
 5. CI 95%: перцентильный метод по репликациям
    [Q_0.025(r), Q_0.975(r)] (без поправки на смещение — ограничение).
 6. p-value: из центрированного bootstrap-распределения.
@@ -107,7 +106,7 @@ PRIMARY_SEGMENT = "oos"
 DIRECTIONAL = ("up", "down")
 ALL_DIRECTIONS = ("up", "down", "neutral")
 # Подписи методов для bootstrap_results.csv (фиксируются в отчёте).
-MBB_METHOD = "moving_block_bootstrap_full_calendar_dates"
+MBB_METHOD = "moving_block_bootstrap_source_bar_dates"
 CI_METHOD = "percentile"
 PVALUE_METHOD = "centered_shift_add_one_two_sided"
 
