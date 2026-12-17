@@ -367,6 +367,7 @@ def build_source_segment_calendars(
             raise RobustnessError(
                 f"нет пригодного исходного CSV для {ticker} в {raw_dir}. {details}")
         frame = frames[ticker].copy()
+        source_file = frame.attrs.get("source_file", "")
         origin = frame.attrs.get("data_origin", "")
         if origin != "real":
             raise RobustnessError(
@@ -375,6 +376,8 @@ def build_source_segment_calendars(
         frame = frame[frame["timestamp"].notna()].copy()
         frame = frame.sort_values("timestamp", kind="mergesort").reset_index(drop=True)
         frame, filter_report = session_policy.apply_time_filter(frame, tf_cfg)
+        frame.attrs["source_file"] = source_file
+        frame.attrs["data_origin"] = origin
         if frame.empty:
             raise RobustnessError(
                 f"после time_filter в исходном CSV для {ticker} не осталось баров")
