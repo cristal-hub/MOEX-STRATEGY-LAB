@@ -663,7 +663,7 @@ def test_analyze_uses_full_calendar_end_to_end(tmp_path):
     assert bool(used_ok.all())
     meta = json.loads((res["output_dir"] / "robustness_metadata.json")
                       .read_text(encoding="utf-8"))
-    assert meta["stage3_version"] == "stage3-1.1.0"
+    assert meta["stage3_version"] == "stage3-1.2.0"
     # оговорка о предположениях BH FDR — в отчёте и warnings
     md = (res["output_dir"] / "robustness_report.md").read_text(encoding="utf-8")
     warn = (res["output_dir"] / "warnings.md").read_text(encoding="utf-8")
