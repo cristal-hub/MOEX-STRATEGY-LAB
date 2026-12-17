@@ -2,8 +2,8 @@
 
 Читает СУЩЕСТВУЮЩИЙ отчёт Stage 2 (outcomes.csv, config_snapshot.json,
 run_metadata.json, input_hashes.json) и оценивает устойчивость уже найденных
-событий. Pipeline Stage 2 повторно не запускается, исходные OHLCV не читаются,
-не изменяет Stage 2, не ищет торговую стратегию и не оптимизирует параметры.
+событий. Pipeline Stage 2 повторно не запускается. В Stage 3.2 исходные OHLCV читаются
+только read-only для построения календаря; признаки и события повторно не считаются.
 
 Метод (зафиксирован, параметры — в config/robustness_settings.json):
 
@@ -94,7 +94,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
-from research import data_loader, session_policy, statistics as stats_module
+from research import data_loader, data_validation, session_policy, statistics as stats_module
 
 STAGE3_VERSION = "stage3-1.2.0"
 LAB_ROOT = Path(__file__).resolve().parent.parent
@@ -258,6 +258,19 @@ def load_stage2_inputs(report_dir: Path, cfg: Dict[str, Any]) -> Tuple[pd.DataFr
     sign = np.where(direction == "down", -1.0, 1.0)  # up и neutral: +1
     events["study_return"] = sign * fwd
 
+    quality_path = report_dir / "data_quality.json"
+    if quality_path.is_file():
+        try:
+            quality = json.loads(quality_path.read_text(encoding="utf-8"))
+            meta["stage2_included_tickers"] = sorted(
+                (quality.get("session_filter") or {}).get("tickers", {}).keys())
+            meta["stage2_quality_sha256"] = sha256_file(quality_path)
+        except (json.JSONDecodeError, AttributeError) as exc:
+            raise RobustnessError(
+                f"{quality_path}: не удалось прочитать сведения о тикерах Stage 2: {exc}") from exc
+    else:
+        meta["stage2_included_tickers"] = []
+
     meta["horizon"] = horizon
     meta["ret_col"] = ret_col
     meta["win_col"] = win_col
@@ -336,7 +349,8 @@ def build_segment_calendars(events: pd.DataFrame) -> Tuple[Dict[Tuple[str, str],
 
 
 def build_source_segment_calendars(
-    calendar_dir: Path, events: pd.DataFrame, settings: Dict[str, Any]
+    calendar_dir: Path, events: pd.DataFrame, settings: Dict[str, Any],
+    ticker_list: Optional[List[str]] = None,
 ) -> Tuple[Dict[Tuple[str, str], List[Any]], Dict[str, Any], List[str]]:
     """Build ticker x segment calendars from original real 5m bar CSVs.
 
@@ -353,7 +367,13 @@ def build_source_segment_calendars(
             "в config_snapshot Stage 2 отсутствует активная time_filter; "
             "нельзя гарантировать совпадение календарной политики")
 
-    tickers = sorted(events["ticker"].dropna().astype(str).str.upper().unique())
+    event_tickers = set(events["ticker"].dropna().astype(str).str.upper())
+    tickers = sorted(set(ticker_list or event_tickers))
+    missing_event_tickers = sorted(event_tickers - set(tickers))
+    if missing_event_tickers:
+        raise RobustnessError(
+            "тикеры событий отсутствуют в списке анализируемых Stage 2: "
+            + ", ".join(missing_event_tickers))
     instruments = [{"ticker": ticker} for ticker in tickers]
     frames, load_log = data_loader.load_all_raw(raw_dir, instruments, tz_policy=tf_cfg)
     loaded = {}
@@ -372,6 +392,27 @@ def build_source_segment_calendars(
             raise RobustnessError(
                 f"для {ticker} выбран источник data_origin={origin!r}; "
                 "Stage 3.2 принимает только реальные CSV, демо запрещены")
+
+        # Повторяем очистку Stage 2 до временной фильтрации, чтобы даты и
+        # глобальные границы сегментов совпадали с исходным анализом.
+        analysis_cfg = settings.get("analysis", {})
+        exact, conflict = data_validation.check_duplicates(frame)
+        if conflict.any() and analysis_cfg.get(
+                "exclude_ticker_on_conflicting_duplicates", True):
+            raise RobustnessError(
+                f"{ticker}: исходный CSV содержит конфликтующие дубликаты; "
+                "Stage 2 должен исключить такой тикер, календарь остановлен")
+        if exact.any() and analysis_cfg.get("drop_exact_duplicates", True):
+            frame = frame.loc[~exact].copy()
+        if analysis_cfg.get("drop_error_rows", True):
+            bad = frame["timestamp"].isna().to_numpy(dtype=bool, copy=True)
+            for col in ("open", "high", "low", "close", "volume"):
+                bad |= frame[col].isna().to_numpy(dtype=bool, copy=False)
+            bad |= data_validation.check_ohlc(frame)
+            nonpos, neg_vol, _ = data_validation.check_nonpositive(frame)
+            bad |= nonpos | neg_vol
+            frame = frame.loc[~bad].copy()
+
         frame = frame[frame["timestamp"].notna()].copy()
         frame = frame.sort_values("timestamp", kind="mergesort").reset_index(drop=True)
         frame, filter_report = session_policy.apply_time_filter(frame, tf_cfg)
@@ -690,7 +731,8 @@ def analyze_report(report_dir: Path, cfg: Optional[Dict[str, Any]] = None,
     # группы остаются в календаре пустыми элементами
     if calendar_dir is not None:
         calendars, calendar_meta, calendar_notes = build_source_segment_calendars(
-            calendar_dir, events, meta["config_snapshot"].get("settings", {}))
+            calendar_dir, events, meta["config_snapshot"].get("settings", {}),
+            ticker_list=meta.get("stage2_included_tickers") or None)
         meta["calendar_source"] = calendar_meta
         warnings_lines.extend(calendar_notes)
     else:
@@ -1001,6 +1043,7 @@ def _write_outputs(target: Path, cfg: Dict[str, Any], meta: Dict[str, Any],
         "platform": platform.platform(),
         "input_sha256": meta["input_sha256"],
         "calendar_source": meta.get("calendar_source", {}),
+        "stage2_quality_sha256": meta.get("stage2_quality_sha256"),
         "outcomes_rows_read": meta["outcomes_rows"],
         "generated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "runtime_seconds": round(time.time() - started, 2),
