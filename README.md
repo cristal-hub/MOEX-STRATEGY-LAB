@@ -135,31 +135,36 @@ python run_lab.py export-glm --experiment example_volatility_focus
 python run_lab.py validate --data-dir D:\data\moex_5m
 ```
 
-### Stage 3: анализ устойчивости существующего отчёта (RESEARCH ONLY)
+### Stage 3.2: анализ устойчивости по реальным исходным барам (RESEARCH ONLY)
 
-```bash
-py -3.11 run_robustness.py --report-dir reports/f34e52ec9562
+```powershell
+py -3.11 run_robustness.py `
+  --report-dir reports/f34e52ec9562 `
+  --calendar-dir "C:\\path\\to\\folder\\with\\GAZP_5m_LKOH_5m_ROSN_5m_SBER_5m_VTBR_5m"
 ```
 
-Читает готовый отчёт Stage 2 (`outcomes.csv`, `config_snapshot.json`,
-`run_metadata.json`, `input_hashes.json`) и оценивает устойчивость уже найденных
-событий: Moving Block Bootstrap по ПОЛНОМУ торговому календарю тикера и сегмента
-(все даты строк outcomes.csv; даты без событий группы остаются в последовательности
-пустыми элементами; блок 5 последовательных торговых дат, 2000 репликаций, seed 42;
-репликации без событий группы исключаются и учитываются в replicates_used/
-replicates_empty), перцентильный 95% CI, двусторонний p-value из центрированного
-bootstrap-распределения, Benjamini–Hochberg FDR (0.05) по первичным OOS-группам
-на `primary_horizon`, межинструментальная и временная (IS/Validation/OOS)
-устойчивость. Ограничение FDR: контроль BH действует при независимости или
+Stage 3.2 читает готовый отчёт Stage 2 и исходные реальные 5m CSV только для
+построения календаря. Для каждого тикера использует все даты, в которых в
+исходном файле есть бары после той же временной политики Stage 2. Поэтому
+торговые даты без детекций теперь не выпадают из bootstrap-последовательности.
+IS/Validation/OOS размечаются по тем же глобальным временным границам Stage 2.
+Демо-файлы запрещены; исходные CSV открываются только на чтение и проверяются
+по SHA256 в metadata.
+
+MBB: блок 5 последовательных дат с барами, 2000 репликаций, seed 42;
+перцентильный 95% CI, двусторонний p-value из центрированного bootstrap,
+Benjamini–Hochberg FDR (0.05), межинструментальная и временная устойчивость.
+Дни без баров в исходных CSV не восстанавливаются по внешнему биржевому
+календарю. Ограничение FDR: контроль BH действует при независимости или
 положительной зависимости гипотез (PRDS); зависимость событий и пересекающиеся
-горизонты могут её нарушать — при произвольной зависимости FDR не гарантируется. Pipeline повторно не запускается, исходные OHLCV не читаются,
-Stage 2 не изменяется. Результаты — в `robustness_reports/<experiment_id>/`
-(повторный запуск создаёт `<experiment_id>_r2`, `_r3`, …; явная перезапись —
-`--overwrite`). Параметры Stage 3 — в `config/robustness_settings.json`.
-Статусы (INSUFFICIENT_DATA / NOT_SIGNIFICANT / OOS_EFFECT_POSITIVE /
-OOS_EFFECT_NEGATIVE / CROSS_INSTRUMENT_INCONSISTENT / TEMPORAL_INSTABILITY) —
-исследовательские метки, НЕ торговые сигналы. Флаги: `--config`, `--output-root`,
-`--overwrite`.
+горизонты могут её нарушать — при произвольной зависимости FDR не гарантируется.
+
+Stage 2 pipeline повторно не запускается, Stage 2 и исходные CSV не изменяются.
+Результаты — в `robustness_reports/<experiment_id>/`; повторный запуск создаёт
+`<experiment_id>_r2`, `_r3`, …, существующий отчёт Stage 3.1 не перезаписывается.
+Параметры — `config/robustness_settings.json`. Флаги: `--calendar-dir` (обязателен),
+`--config`, `--output-root`, `--overwrite`. Статусы — исследовательские метки,
+НЕ торговые сигналы.
 
 ## 7. Конфигурация
 
