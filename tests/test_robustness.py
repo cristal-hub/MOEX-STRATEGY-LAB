@@ -352,8 +352,10 @@ def test_no_network_broker_trading_objects():
     # модуль не тянет Stage 2 pipeline и загрузку OHLCV
     rtext = Path(robustness.__file__).read_text(encoding="utf-8")
     assert "research.pipeline" not in rtext
-    assert "load_all_raw" not in rtext
     assert "run_pipeline" not in rtext
+    # Stage 3.2 reads only source CSV timestamps/rows for a read-only calendar;
+    # it never invokes the Stage 2 feature/event pipeline.
+    assert "data_loader.load_all_raw" in rtext
     # импорт модуля не добавляет сетевые модули в sys.modules
     before = set(sys.modules)
     import importlib
@@ -670,7 +672,7 @@ def test_analyze_uses_full_calendar_end_to_end(tmp_path):
     for text in (md, warn):
         assert "положительной зависимости (PRDS)" in text
         assert "при произвольной зависимости FDR НЕ гарантир" in text
-    assert "полного календаря" in md or "ПОЛНОМУ торговому календарю" in md
+    assert "календарю дат реальных исходных 5m CSV" in md or "полного календаря" in md
 
 
 
