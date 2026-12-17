@@ -124,6 +124,7 @@ def validate_inputs(report_dir: Path, raw_dir: Path, cfg: Dict[str, Any]) -> Dic
     summary["segment_boundaries"] = {"is_end": str(ctx.is_end), "val_end": str(ctx.val_end)}
     summary["data_origin"] = {t: b.data_origin for t, b in bars.items()}
     summary["stage2_input_sha256"] = resolve_stage2_input_hashes(report_dir)
+    summary["source_protection"] = ctx.source_protection
     # fail closed только по проблемам РЕАЛЬНО используемых файлов (или общих):
     # предупреждения о проигнорированных демо-файлах (демо не анализируются,
     # приоритет реальных данных — политика Stage 2) шумом не считаются

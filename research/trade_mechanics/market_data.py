@@ -19,6 +19,7 @@
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -66,6 +67,7 @@ class MarketContext:
     val_end: pd.Timestamp
     period_start: pd.Timestamp
     period_end: pd.Timestamp
+    source_protection: Dict[str, Any] = field(default_factory=dict)
     load_log: List[Dict[str, Any]] = field(default_factory=list)
     prep_notes: List[str] = field(default_factory=list)
 
@@ -139,6 +141,90 @@ def _parse_events(outcomes: pd.DataFrame, ctx_period: Optional[Tuple]) -> pd.Dat
     return ev
 
 
+_SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+
+
+def verify_source_protection(stage2: Dict[str, Any], frames: Dict[str, pd.DataFrame],
+                             raw_dir: Path) -> Dict[str, Any]:
+    """CORRECTION 01: защита исходных данных (fail closed, до экспериментов).
+
+    1. Обязательная сверка SHA256: каждый ФАКТИЧЕСКИ выбранный Stage 4 исходный
+       CSV должен иметь запись в manifest Stage 2 (input_hashes.json -> files)
+       и совпадать по SHA256. Сопоставление — по однозначному basename:
+       ноль записей = отсутствие в manifest (недопустимо), несколько записей
+       с одним basename = неоднозначность (недопустимо), повреждённый хеш =
+       manifest недостаточен (недопустимо). Отсутствующий хеш НЕ заменяется
+       вычисленным текущим.
+    2. Запрет demo-данных: attrs.data_origin выбранного источника обязан быть
+       строго 'real' ('demo'/'synthetic'/отсутствующий/неизвестный — отказ).
+       Неиспользуемый demo-файл рядом с real ошибкой НЕ является (выбор файла
+       и приоритет реальных данных — логика Stage 2, не изменяется).
+
+    Проверяются ВСЕ выбранные тикеры до первой ошибки: список ошибок
+    собирается целиком и возвращается одним fail-closed исключением.
+    """
+    manifest_files = (stage2.get("hashes") or {}).get("files")
+    if not isinstance(manifest_files, dict) or not manifest_files:
+        raise TradeMechanicsError(
+            "input_hashes.json Stage 2 не содержит непустой секции 'files' с "
+            "исходными CSV — однозначная сверка невозможна (fail closed)")
+    malformed = [str(rel) for rel, sha in manifest_files.items()
+                 if not isinstance(sha, str) or not _SHA256_PATTERN.match(sha.strip().lower())]
+    by_basename: Dict[str, List[Tuple[str, str]]] = {}
+    for rel, sha in manifest_files.items():
+        if isinstance(sha, str) and _SHA256_PATTERN.match(sha.strip().lower()):
+            by_basename.setdefault(Path(str(rel)).name.lower(), []).append(
+                (str(rel), sha.strip().lower()))
+
+    errors: List[str] = []
+    verified: List[Dict[str, str]] = []
+    for ticker in sorted(frames):
+        attrs = frames[ticker].attrs
+        source_file = str(attrs.get("source_file") or "")
+        origin = attrs.get("data_origin")
+        if origin != "real":
+            errors.append(
+                f"{ticker}: фактический источник {source_file or '(не определён)'} "
+                f"имеет data_origin={origin!r} — разрешены только реальные исходные "
+                f"CSV (data_origin='real')")
+            continue
+        if not source_file:
+            errors.append(f"{ticker}: source_file не определён — файл не идентифицируем")
+            continue
+        if malformed:
+            errors.append(
+                f"{ticker}: manifest Stage 2 содержит записи без корректного SHA256 "
+                f"({', '.join(malformed[:3])}) — недостаточно информации для сверки")
+            continue
+        candidates = by_basename.get(Path(source_file).name.lower(), [])
+        if not candidates:
+            errors.append(
+                f"{ticker}: файл {source_file} отсутствует в manifest Stage 2 "
+                f"(input_hashes.json) — сверка невозможна, отсутствие записи недопустимо")
+            continue
+        if len(candidates) > 1:
+            errors.append(
+                f"{ticker}: неоднозначное сопоставление — basename {source_file} "
+                f"встречается в manifest {len(candidates)} раз "
+                f"({', '.join(rel for rel, _ in candidates)})")
+            continue
+        rel, expected = candidates[0]
+        actual = data_loader.sha256_file(Path(raw_dir) / source_file)
+        if actual != expected:
+            errors.append(
+                f"{ticker}: SHA256 файла {source_file} (manifest: {rel}) не совпадает "
+                f"с Stage 2: ожидалось {expected}, фактически {actual}")
+            continue
+        verified.append({"ticker": ticker, "file": source_file,
+                         "stage2_manifest_entry": rel, "sha256": actual})
+    if errors:
+        raise TradeMechanicsError(
+            "защита исходных данных Stage 4 (fail closed): " + " | ".join(errors))
+    return {"verified_files": verified,
+            "sha256_against_stage2_manifest": True,
+            "data_origin_real_only": True}
+
+
 def prepare_market_data(raw_dir: Path, stage2: Dict[str, Any],
                         notes_capacity: int = 200) -> Tuple[Dict[str, TickerBars], MarketContext]:
     """Повторяет подготовку данных Stage 2 и строит домены сделок (блоки).
@@ -165,6 +251,10 @@ def prepare_market_data(raw_dir: Path, stage2: Dict[str, Any],
     raw_dir = Path(raw_dir)
     frames, load_log = data_loader.load_all_raw(raw_dir, instruments, tz_policy=tz_policy)
     quality_reports, _ = data_validation.validate_all(frames, settings)
+
+    # CORRECTION 01: защита исходных данных ДО подготовки баров и экспериментов
+    # (обязательная сверка SHA256 с manifest Stage 2 + запрет demo-происхождения)
+    protection = verify_source_protection(stage2, frames, raw_dir)
 
     policy = settings.get("analysis") or {}
     bars: Dict[str, TickerBars] = {}
@@ -229,7 +319,7 @@ def prepare_market_data(raw_dir: Path, stage2: Dict[str, Any],
         stage2_report_dir=report_dir, stage2_experiment_id=stage2["experiment_id"],
         settings=settings, instruments=instruments, events=events, bars=bars,
         is_end=is_end, val_end=val_end, period_start=period_start,
-        period_end=period_end, load_log=load_log)
+        period_end=period_end, source_protection=protection, load_log=load_log)
 
     # события тикеров без подготовленных баров не могут моделироваться молча:
     # расхождение с отчётом Stage 2 -> fail closed

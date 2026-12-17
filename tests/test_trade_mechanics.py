@@ -908,3 +908,178 @@ class TestFailClosedRobustness:
         cfg = load_stage4_settings(tmp_path / "cfg.json")
         with pytest.raises(TradeMechanicsError, match="BBB"):
             validate_inputs(report, tmp_path / "raw", cfg)
+
+
+# --------------------------------------- CORRECTION 01: защита исходных данных
+
+class TestSourceProtectionSHA256:
+    """CORRECTION 01 №1: сверка SHA256 фактически выбранных CSV с manifest
+    Stage 2 (input_hashes.json). Fail closed до экспериментов и до создания
+    каталога результатов."""
+
+    def _report(self, tmp_path, tickers=("TEST",)):
+        rows = {t: fx.generate_week(t) for t in tickers}
+        return fx.build_stage2_report(tmp_path, rows)
+
+    def _validate(self, tmp_path, report):
+        from research.trade_mechanics.validation import (load_stage4_settings,
+                                                         validate_inputs)
+        cfg = load_stage4_settings(tmp_path / "cfg.json")
+        return validate_inputs(report, tmp_path / "raw", cfg)
+
+    def test_matching_sha256_passes(self, tmp_path):
+        """Правильный CSV с совпадающим SHA256 — PASS."""
+        report = self._report(tmp_path)
+        summary = self._validate(tmp_path, report)
+        assert summary["source_protection"]["sha256_against_stage2_manifest"] is True
+        verified = summary["source_protection"]["verified_files"]
+        assert len(verified) == 1 and verified[0]["ticker"] == "TEST"
+        assert len(verified[0]["sha256"]) == 64
+
+    def test_modified_csv_fails_with_hashes(self, tmp_path):
+        """Изменённый CSV -> отказ с ожидаемым и фактическим SHA256."""
+        from research.trade_mechanics.models import TradeMechanicsError
+        report = self._report(tmp_path)
+        rows = fx.generate_week("TEST")
+        rows.append({"day": "2026-02-20", "hhmm": "19:25", "o": 100.0, "h": 100.5,
+                     "l": 99.5, "c": 100.0, "v": 1000})
+        fx.write_5m_csv(tmp_path / "raw" / "TEST_5m.csv", rows)  # байты изменены
+        with pytest.raises(TradeMechanicsError) as exc:
+            self._validate(tmp_path, report)
+        msg = str(exc.value)
+        assert "SHA256" in msg and "ожидалось" in msg and "фактически" in msg
+        assert "TEST" in msg and "TEST_5m.csv" in msg
+
+    def test_file_missing_from_manifest_fails(self, tmp_path):
+        """Отсутствующая запись manifest — отказ (не допускается)."""
+        import json as _json
+        from research.trade_mechanics.models import TradeMechanicsError
+        report = self._report(tmp_path)
+        manifest_path = report / "input_hashes.json"
+        manifest = _json.loads(manifest_path.read_text(encoding="utf-8"))
+        # файл TEST_5m.csv исчезает из manifest, секция 'files' остаётся непустой
+        manifest["files"] = {("raw/OTHER_5m.csv" if k.endswith("TEST_5m.csv") else k): v
+                             for k, v in manifest["files"].items()}
+        manifest_path.write_text(_json.dumps(manifest), encoding="utf-8")
+        with pytest.raises(TradeMechanicsError, match="отсутствует в manifest"):
+            self._validate(tmp_path, report)
+
+    def test_ambiguous_manifest_entries_fail(self, tmp_path):
+        """Дублирующиеся записи manifest (один basename) — отказ."""
+        import json as _json
+        from research.trade_mechanics.models import TradeMechanicsError
+        report = self._report(tmp_path)
+        manifest_path = report / "input_hashes.json"
+        manifest = _json.loads(manifest_path.read_text(encoding="utf-8"))
+        entry = next(v for k, v in manifest["files"].items()
+                     if k.endswith("TEST_5m.csv"))
+        manifest["files"]["raw/backup/TEST_5m.csv"] = entry  # второй ключ
+        manifest_path.write_text(_json.dumps(manifest), encoding="utf-8")
+        with pytest.raises(TradeMechanicsError, match="неоднозначн"):
+            self._validate(tmp_path, report)
+
+    def test_missing_manifest_fails(self, tmp_path):
+        """Отсутствующий input_hashes.json Stage 2 — отказ (fail closed)."""
+        import os
+        from research.trade_mechanics.models import TradeMechanicsError
+        report = self._report(tmp_path)
+        os.remove(report / "input_hashes.json")
+        with pytest.raises(TradeMechanicsError):
+            self._validate(tmp_path, report)
+
+    def test_no_partial_results_on_sha_fail(self, tmp_path, capsys):
+        """При ошибке SHA256 не создаётся каталог с частичным отчётом."""
+        import run_trade_mechanics as cli
+        report = self._report(tmp_path)
+        rows = fx.generate_week("TEST")
+        rows.append({"day": "2026-02-20", "hhmm": "19:30", "o": 100.0, "h": 100.5,
+                     "l": 99.5, "c": 100.0, "v": 1000})
+        fx.write_5m_csv(tmp_path / "raw" / "TEST_5m.csv", rows)
+        report_root = tmp_path / "tm"
+        rc = cli.main(["run", "--experiment", "A", "--report-dir", str(report),
+                       "--data-dir", str(tmp_path / "raw"),
+                       "--report-root", str(report_root)])
+        assert rc == 1
+        assert not report_root.exists()
+        assert "fail closed" in capsys.readouterr().err
+
+
+class TestSourceProtectionDataOrigin:
+    """CORRECTION 01 №2: фактический источник обязан быть data_origin='real'."""
+
+    def _report(self, tmp_path, tickers=("TEST",)):
+        rows = {t: fx.generate_week(t) for t in tickers}
+        return fx.build_stage2_report(tmp_path, rows)
+
+    def test_origin_real_passes(self, tmp_path):
+        from research.trade_mechanics.validation import (load_stage4_settings,
+                                                         validate_inputs)
+        report = self._report(tmp_path)
+        cfg = load_stage4_settings(tmp_path / "cfg.json")
+        summary = validate_inputs(report, tmp_path / "raw", cfg)
+        assert summary["data_origin"]["TEST"] == "real"
+
+    def test_origin_demo_fails(self, tmp_path):
+        """Единственный файл тикера — demo -> отказ с тикером, файлом, значением."""
+        import os
+        from research.trade_mechanics.models import TradeMechanicsError
+        from research.trade_mechanics.validation import (load_stage4_settings,
+                                                         validate_inputs)
+        report = self._report(tmp_path)
+        # заменяем real-файл demo-файлом с теми же данными
+        rows = fx.generate_week("TEST")
+        os.remove(tmp_path / "raw" / "TEST_5m.csv")
+        fx.write_5m_csv(tmp_path / "raw" / "TEST_demo_5m.csv", rows)
+        cfg = load_stage4_settings(tmp_path / "cfg.json")
+        with pytest.raises(TradeMechanicsError) as exc:
+            validate_inputs(report, tmp_path / "raw", cfg)
+        msg = str(exc.value)
+        assert "data_origin='demo'" in msg and "TEST_demo_5m.csv" in msg and "TEST" in msg
+
+    def _unit_stage2(self):
+        return {"hashes": {"files": {"raw/TEST_5m.csv": "a" * 64}}}
+
+    def _unit_frame(self, origin):
+        f = pd.DataFrame({"timestamp": [pd.Timestamp("2026-03-02 10:00")],
+                          "open": [100.0], "high": [100.5], "low": [99.5],
+                          "close": [100.0], "volume": [1000]})
+        if origin is not None:
+            f.attrs["data_origin"] = origin
+        f.attrs["source_file"] = "TEST_5m.csv"
+        return {"TEST": f}
+
+    def test_origin_synthetic_fails(self, tmp_path):
+        from research.trade_mechanics.market_data import verify_source_protection
+        from research.trade_mechanics.models import TradeMechanicsError
+        with pytest.raises(TradeMechanicsError, match="'synthetic'"):
+            verify_source_protection(self._unit_stage2(),
+                                     self._unit_frame("synthetic"),
+                                     tmp_path / "raw")
+
+    def test_origin_missing_fails(self, tmp_path):
+        from research.trade_mechanics.market_data import verify_source_protection
+        from research.trade_mechanics.models import TradeMechanicsError
+        with pytest.raises(TradeMechanicsError, match="data_origin=None"):
+            verify_source_protection(self._unit_stage2(),
+                                     self._unit_frame(None),
+                                     tmp_path / "raw")
+
+    def test_origin_unknown_fails(self, tmp_path):
+        from research.trade_mechanics.market_data import verify_source_protection
+        from research.trade_mechanics.models import TradeMechanicsError
+        with pytest.raises(TradeMechanicsError, match="'unknown_origin'"):
+            verify_source_protection(self._unit_stage2(),
+                                     self._unit_frame("unknown_origin"),
+                                     tmp_path / "raw")
+
+    def test_unused_demo_file_does_not_block(self, tmp_path):
+        """Неиспользуемый demo-файл рядом с выбранным real CSV не мешает запуску."""
+        from research.trade_mechanics.validation import (load_stage4_settings,
+                                                         validate_inputs)
+        report = self._report(tmp_path)
+        demo_rows = fx.generate_week("TEST")[:30]
+        fx.write_5m_csv(tmp_path / "raw" / "TEST_synthetic_demo_5m.csv", demo_rows)
+        cfg = load_stage4_settings(tmp_path / "cfg.json")
+        summary = validate_inputs(report, tmp_path / "raw", cfg)  # не бросает
+        assert summary["data_origin"]["TEST"] == "real"
+        assert summary["source_protection"]["sha256_against_stage2_manifest"] is True

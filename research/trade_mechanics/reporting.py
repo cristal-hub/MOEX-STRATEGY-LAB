@@ -227,6 +227,7 @@ def run_and_report(letter: str, ctx, cfg: Dict[str, Any], experiment_result: Dic
         "random_seed": cfg.get("random_seed"),
         "deterministic": True,
         "randomness_note": "модель детерминирована; seed фиксируется для совместимости",
+        "source_protection": ctx.source_protection,
         "source_stage2_experiment_id": ctx.stage2_experiment_id,
         "source_stage2_report_dir": str(ctx.stage2_report_dir),
         "raw_csv": {k: {"sha256": v} for k, v in raw_hashes.items()},

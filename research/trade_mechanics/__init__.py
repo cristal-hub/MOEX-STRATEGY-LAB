@@ -22,6 +22,6 @@ Stage 2 (события как заранее определённые иссл�
 Совместимость: Python 3.11, Windows 10; CSV only; RESEARCH ONLY.
 """
 
-__version__ = "stage4-1.0.0"
+__version__ = "stage4-1.0.1"
 
 STAGE4_DIR = "trade_mechanics_reports"
