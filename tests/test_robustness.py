@@ -722,6 +722,10 @@ def test_source_calendar_includes_bar_dates_without_event_detections(tmp_path):
     assert meta["source_files"] == {"AAA": "AAA_5m.csv"}
     assert meta["source_sha256"]["AAA"] == _sha(raw_dir / "AAA_5m.csv")
     assert notes and "AAA_5m.csv" in notes[0]
+    with pytest.raises(robustness.RobustnessError, match="SHA256"):
+        robustness.build_source_segment_calendars(
+            raw_dir, events, settings,
+            expected_file_hashes={"data/raw/AAA_5m.csv": "0" * 64})
 
 
 def test_source_calendar_rejects_demo_csv(tmp_path):
