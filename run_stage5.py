@@ -23,12 +23,13 @@ import pandas as pd
 
 from research.pattern_discovery import config5
 from research.pattern_discovery.analysis import (
-    ScreenResult, classify_verdicts, evaluate_candidate, screen_sequence,
-    screen_tercile, screen_univariate, select_candidates,
-    bootstrap_effect_ci)
+    ScreenResult, bootstrap_oos_candidates, classify_verdicts,
+    evaluate_candidate, per_ticker_bootstrap_ci, screen_sequence,
+    screen_tercile, screen_univariate, select_candidates)
 from research.pattern_discovery.frame import Stage5Error, build_frames
 from research.pattern_discovery.reporting5 import (run_manifest, sha256_file,
-                                                   write_csv, write_json)
+                                                   write_csv,
+                                                   write_json_strict)
 from research.pattern_discovery.targets import base_rates, build_targets_with_meta
 
 
@@ -67,6 +68,8 @@ def main(argv=None) -> int:
     p.add_argument("--ticker", action="append", default=None,
                    help="ограничить тикером (можно несколько)")
     p.add_argument("--note", default="")
+    p.add_argument("--compare-dir", default=None,
+                   help="каталог исторического прогона для сравнения verdicts")
     args = p.parse_args(argv)
 
     started = time.time()
@@ -126,33 +129,39 @@ def main(argv=None) -> int:
         print("Stage 5: OOS финальная проверка...")
         oos_res, pt_oos = evaluate_candidate(frame.bars, tgt, "oos",
                                              survivors_eval, cuts, "oos")
-    verdicts = pd.DataFrame()
-    if len(survivors) and len(oos_res):
-        verdicts = classify_verdicts(val_res, oos_res, config5.STATS)
-
-    # ---- bootstrap CI для финалистов (OOS), детерминированный сид
+        if len(oos_res) != len(survivors):
+            raise Stage5Error(f"полнота OOS: оценено {len(oos_res)} из "
+                              f"{len(survivors)} выживших VAL (fail closed)")
+    # ---- Correction 01: bootstrap CI для ВСЕХ OOS-кандидатов (лимит снят);
+    # CI участвует в вердикте, поэтому считается ДО классификации.
     snap = config5.frozen_copy()
     freeze = config5.freeze_sha()
-    rng = np.random.default_rng(int(freeze[:16], 16))
-    boot_rows = []
-    if len(verdicts):
-        stats = config5.STATS
-        finalists = verdicts[verdicts["verdict"].isin(
-            ["Подтверждённая", "Перспективная гипотеза"])]
-        if len(finalists) > 40:
-            print(f"  (!) финалистов {len(finalists)} — bootstrap для первых 40 "
-                  f"(ограничение времени, отмечено в manifest)")
-            finalists = finalists.head(40)
+    boot_df = pd.DataFrame()
+    if len(survivors) and len(oos_res):
+        print("Stage 5 Correction 01: date-block bootstrap CI (B=2000, блок 5 дат) "
+              "для всех OOS-кандидатов + чувствительность {2,10}...")
+        boot_df = bootstrap_oos_candidates(frame.bars, tgt, survivors_eval, cuts,
+                                           freeze)
         key_cols = ["family", "feature", "side", "horizon", "threshold_atr",
                     "direction"]
-        for _, r in finalists.iterrows():
-            cand_row = {k: r[k] for k in key_cols}
-            cand_row["is_effect"] = r["val_is_effect"] if "val_is_effect" in r else np.nan
-            boot = bootstrap_effect_ci(frame.bars, tgt, "oos", cand_row,
-                                       cuts, stats["bootstrap"]["n_replicates"],
-                                       stats["bootstrap"]["block_dates"], rng)
-            boot_rows.append({**cand_row, **boot})
-    boot_df = pd.DataFrame(boot_rows)
+        oos_res = oos_res.merge(boot_df[key_cols + ["boot_lo", "boot_hi",
+                                                    "boot_empty", "boot_B",
+                                                    "boot_block_dates",
+                                                    "boot_null"]],
+                                on=key_cols, how="left")
+        verdicts = classify_verdicts(val_res, oos_res, pt_oos, freeze)
+    else:
+        verdicts = pd.DataFrame()
+
+    # per-ticker CI (отчётный уровень, ТЗ §6) для финалистов
+    pt_boot = pd.DataFrame()
+    if len(verdicts):
+        finalists = verdicts[verdicts["verdict"].isin(
+            ["Подтверждённая", "Перспективная гипотеза"])]
+        if len(finalists):
+            print(f"  per-ticker bootstrap CI для {len(finalists)} финалистов...")
+            pt_boot = per_ticker_bootstrap_ci(frame.bars, tgt, finalists,
+                                              cuts, freeze)
 
     # ---- запись результатов
     input_hashes = {}
@@ -169,12 +178,12 @@ def main(argv=None) -> int:
                           f"(результаты не перезаписываются)")
     out_dir.mkdir(parents=True)
 
-    write_json({**snap, "freeze_sha256": freeze, "note": args.note,
-                "tickers": tickers, "period": list(frame.period),
-                "input_hashes": input_hashes,
-                "is_end": str(frame.is_end), "val_end": str(frame.val_end)},
-               out_dir / "snapshot.json")
-    write_json(meta, out_dir / "targets_meta.json")
+    write_json_strict({**snap, "freeze_sha256": freeze, "note": args.note,
+                       "tickers": tickers, "period": list(frame.period),
+                       "input_hashes": input_hashes,
+                       "is_end": str(frame.is_end), "val_end": str(frame.val_end)},
+                      out_dir / "snapshot.json")
+    write_json_strict(meta, out_dir / "targets_meta.json")
     write_csv(base_rates(tgt), out_dir / "base_rates.csv")
     write_csv(is_res.univariate, out_dir / "screen_univariate_is.csv")
     write_csv(is_res.tercile, out_dir / "screen_tercile_is.csv")
@@ -184,20 +193,93 @@ def main(argv=None) -> int:
     write_csv(oos_res, out_dir / "candidates_oos.csv")
     write_csv(pt_val, out_dir / "candidates_val_per_ticker.csv")
     write_csv(pt_oos, out_dir / "candidates_oos_per_ticker.csv")
-    write_csv(boot_df, out_dir / "finalists_bootstrap_oos.csv")
+    write_csv(boot_df, out_dir / "all_candidates_bootstrap_oos.csv")
+    write_csv(pt_boot, out_dir / "finalists_per_ticker_bootstrap_oos.csv")
     if len(verdicts):
         write_csv(verdicts, out_dir / "verdicts.csv")
-    write_json({"verdicts": verdicts.to_dict("records")} if len(verdicts)
-               else {"verdicts": []}, out_dir / "verdicts.json")
-    write_json({"reports": frame.reports, "n_hypotheses": config5.N_HYPOTHESES},
-               out_dir / "pipeline_reports.json")
+    write_json_strict({"verdicts": verdicts.replace({np.nan: None}).to_dict("records")}
+                      if len(verdicts) else {"verdicts": []},
+                      out_dir / "verdicts.json")
+    # сравнение с историческим прогоном (Correction 01 §8)
+    if args.compare_dir:
+        comparison = build_comparison(Path(args.compare_dir), verdicts)
+        write_csv(comparison, out_dir / "verdicts_comparison_vs_history.csv")
+        print(f"  сравнение с {args.compare_dir}: "
+              f"{int((comparison['old_verdict'] != comparison['new_verdict']).sum())} "
+              f"из {len(comparison)} вердиктов изменились")
+    write_json_strict({"reports": frame.reports, "n_hypotheses": config5.N_HYPOTHESES,
+                       "hypothesis_families": config5.STATS["hypothesis_families"]},
+                      out_dir / "pipeline_reports.json")
     elapsed = time.time() - started
-    write_json(run_manifest(out_dir, snapshot_id, snap, freeze, input_hashes,
-                            elapsed, _peak_mem_mb(), len(tickers), n_bars,
-                            int(meta["n_observations"])),
-               out_dir / "run_manifest.json")
+    write_json_strict(run_manifest(out_dir, snapshot_id, snap, freeze, input_hashes,
+                                   elapsed, _peak_mem_mb(), len(tickers), n_bars,
+                                   int(meta["n_observations"])),
+                      out_dir / "run_manifest.json")
     print(f"Stage 5 ГОТОВО за {elapsed:.1f} с -> {out_dir}")
     return 0
+
+
+def build_comparison(old_dir: Path, verdicts: pd.DataFrame) -> pd.DataFrame:
+    """Сравнение старых и новых verdicts (Correction 01 §8)."""
+    old = pd.read_csv(old_dir / "verdicts.csv")
+    old["side"] = old["side"].fillna("")   # NaN side у univariate ломал join
+    old_key = old.set_index(["family", "feature", "side", "horizon",
+                             "threshold_atr", "direction"])
+    old_boot = pd.DataFrame()
+    bp = old_dir / "finalists_bootstrap_oos.csv"
+    if bp.exists():
+        old_boot = pd.read_csv(bp).set_index(["family", "feature", "side",
+                                              "horizon", "threshold_atr",
+                                              "direction"])
+    new_keys = set()
+    rows = []
+    for _, r in verdicts.iterrows():
+        side = "" if pd.isna(r.get("side", "")) else r.get("side", "")
+        k = (r["family"], r["feature"], side, r["horizon"],
+             r["threshold_atr"], r["direction"])
+        new_keys.add(k)
+        prev = old_key.loc[k] if k in old_key.index else None
+        prev_boot = old_boot.loc[k] if k in old_boot.index else None
+        rows.append({
+            "family": r["family"], "feature": r["feature"], "side": side,
+            "horizon": r["horizon"], "threshold_atr": r["threshold_atr"],
+            "direction": r["direction"],
+            "old_verdict": prev["verdict"] if prev is not None else None,
+            "new_verdict": r["verdict"],
+            "verdict_changed": bool(prev is not None and prev["verdict"] != r["verdict"]),
+            "old_oos_q": prev["oos_q_value_fdr"] if prev is not None else None,
+            "new_oos_q": r["oos_q_value_fdr"],
+            "old_effect": prev["oos_effect"] if prev is not None else None,
+            "new_effect": r["oos_effect"],
+            "old_boot_lo": prev_boot["boot_lo"] if prev_boot is not None else None,
+            "old_boot_hi": prev_boot["boot_hi"] if prev_boot is not None else None,
+            "new_boot_lo": r["oos_boot_lo"], "new_boot_hi": r["oos_boot_hi"],
+            "new_failed_criteria": r.get("failed_criteria", ""),
+            "reason": ("нет в старом прогоне" if prev is None
+                       else ("verdict совпал" if prev["verdict"] == r["verdict"]
+                             else "см. failed_criteria и новые oos_q/CI")),
+        })
+    # старые кандидаты, которых нет в новом прогоне (изменился набор после
+    # исправления терцилей) — включаются, ничего не скрывается (§8)
+    for k, prev in old_key.iterrows():
+        if k in new_keys:
+            continue
+        pb = old_boot.loc[k] if (len(old_boot) and k in old_boot.index) else None
+        rows.append({
+            "family": k[0], "feature": k[1], "side": k[2], "horizon": k[3],
+            "threshold_atr": k[4], "direction": k[5],
+            "old_verdict": prev["verdict"], "new_verdict": "нет в новом прогоне",
+            "verdict_changed": True,
+            "old_oos_q": prev["oos_q_value_fdr"], "new_oos_q": None,
+            "old_effect": prev["oos_effect"], "new_effect": None,
+            "old_boot_lo": pb["boot_lo"] if pb is not None else None,
+            "old_boot_hi": pb["boot_hi"] if pb is not None else None,
+            "new_boot_lo": None, "new_boot_hi": None,
+            "new_failed_criteria": "",
+            "reason": "кандидат не отобран на IS/VAL после исправления "
+                      "терцильных групп (набор гипотез изменился)",
+        })
+    return pd.DataFrame(rows)
 
 
 if __name__ == "__main__":

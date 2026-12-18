@@ -15,7 +15,7 @@ import copy
 import hashlib
 import json
 
-STAGE5_VERSION = "stage5-1.0.0"
+STAGE5_VERSION = "stage5-correction01-1.0.0"
 
 # ---------------------------------------------------------------- цели
 HORIZONS = [3, 6, 12, 24, 48]
@@ -43,16 +43,53 @@ STATS = {
     "min_lift_ci_lower": 1.10,              # отбор на IS/VAL (точечно и по CI)
     "confirm_lift_point": 1.25,             # порог экономического размера эффекта
     "min_tickers_agree": 4,                 # из 5 — для категории «Подтверждённая»
-    "val_criteria": "fdr_q_pass_and_lift_ci_lower_gt_1_and_same_sign",
-    "oos_criteria": {
-        "confirmed": ["val_pass", "oos_lift_point_ge_1.25",
-                      "oos_wilson_lower_gt_1", "oos_same_sign",
-                      "tickers_agree_ge_4_of_5"],
-        "promising": ["is_and_val_lift_point_gt_1.25_but_missing_strict_conditions"],
-        "unstable": ["effect_on_lt_4_tickers_or_sign_flip_between_periods"],
-        "not_confirmed": ["insufficient_statistical_grounds"],
-        "insufficient_data": ["n_event_lt_50_or_n_control_lt_200"],
+    # --- Correction 01: явная система семейств гипотез -------------------
+    # Каждая строка итога несёт: family, m_hypotheses, raw p, adjusted q,
+    # correction_method, alpha. IS/VAL/OOS никогда не смешиваются в одном
+    # семействе: отбор на IS/VAL — это селекция, OOS-семейство состоит из
+    # ВСЕХ кандидатов, реально оценённых на OOS (прошедших VAL).
+    "hypothesis_families": {
+        "U_IS": "univariate IS screen: признак(42) x горизонт(5) x порог(3) x направление(2), m=1260, BH q<0.10",
+        "T_IS": "tercile IS screen: признак(42) x горизонт(5) x порог(3) x направление(2) x сторона(2), m=2520, BH q<0.10",
+        "S_IS": "sequence IS screen: шаблон(7) x 5 x 3 x 2, m=210, BH q<0.10",
+        "VAL_C": "VAL confirmation: все IS-кандидаты (селекция), m=n_candidates, BH q<0.10",
+        "OOS_C": "OOS final: все VAL-выжившие (селекция), m=n_survivors, BH q<0.10 — участвует в verdict",
     },
+    "correction_method": "BH/FDR (research.robustness.benjamini_hochberg), alpha=0.10",
+    # --- Correction 01: доверительный интервал как часть решения ---------
+    "ci_policy": {
+        "required_for_confirmation": True,   # без фактически рассчитанного CI подтверждение невозможно
+        "method": "date_block_bootstrap",
+        "unit": "(ticker, trading_date) — все бары даты перемещаются вместе",
+        "block_dates": 5,
+        "block_justification": "максимальное окно признаков 50 баров ~ 1 торговый день; "
+                               "режимы объёма/волатильности сохраняются между соседними днями; "
+                               "блок из 5 торговых дней покрывает эту память; "
+                               "чувствительность к {2, 5, 10} — обязательна (ci_sensitivity)",
+        "n_replicates": 2000,
+        "seed": "SHA256(freeze + ключ кандидата) — детерминирован на кандидата",
+        "statistic": "univariate: Cliff's delta (null=0); tercile/sequence: lift (null=1)",
+        "null_exclusion": "подтверждение запрещено, если CI накрывает null",
+        "sensitivity_block_dates": [2, 5, 10],
+    },
+    "missing_stat_policy": "любая отсутствующая/нечисловая статистика (oos q, CI, эффект) "
+                           "запрещает подтверждение -> категория Недостаточно данных",
+    "ticker_scope": "universal_5of5 | multi_4of5 | single_ticker — подпись повторяемости (§6)",
+    "economic_thresholds_frozen": "min_abs_delta=0.05 (delta), confirm_lift_point=1.25 (lift) — "
+                                  "зафиксированы в Stage 5 до OOS и не меняются Correction 01",
+    # --- вердикты (строгий порядок проверки) ----------------------------
+    "verdict_rules_v5": [
+        "1. Недостаточно данных: oos n_event<50 ИЛИ n_control<200 ИЛИ любая "
+        "обязательная статистика отсутствует/не числовая (oos q, CI, эффект).",
+        "2. Подтверждённая: val_pass И oos_q<0.10 (семейство OOS_C) И точечный "
+        "эффект >= порога И знак эффекта совпадает IS->VAL->OOS И date-block "
+        "bootstrap CI (B=2000, блок 5 дат) НЕ накрывает null И согласие знака "
+        ">= 4 из 5 тикеров.",
+        "3. Нестабильная: согласие < 4 тикеров или смена знака между VAL и OOS.",
+        "4. Перспективная: val_pass и точечный эффект >= порога на IS и VAL, "
+        "но OOS-условия (q/CI) не выполнены.",
+        "5. Не подтверждено: остальные.",
+    ],
     # перекрытие горизонтов: наблюдения одного движения коррелированы,
     # поэтому p/CI считаются с ресэмплингом по датам; независимость
     # соседних баров НЕ предполагается нигде.

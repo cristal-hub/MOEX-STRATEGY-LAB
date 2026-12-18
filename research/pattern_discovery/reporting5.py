@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import platform
 import sys
 import time
@@ -44,6 +45,32 @@ def _json_default(o):
     if isinstance(o, pd.Timestamp):
         return str(o)
     return str(o)
+
+
+def clean_nan(obj):
+    """NaN/±Inf -> None (строгий JSON, ТЗ Correction 01 §7); без подмены нулями."""
+    if isinstance(obj, dict):
+        return {k: clean_nan(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [clean_nan(v) for v in obj]
+    if isinstance(obj, float) and not math.isfinite(obj):
+        return None
+    if isinstance(obj, (np.floating,)):
+        f = float(obj)
+        return None if not math.isfinite(f) else f
+    return obj
+
+
+def write_json_strict(obj, path: Path) -> None:
+    """json.dumps с allow_nan=False после clean_nan; отказ вместо NaN в файле."""
+    payload = clean_nan(obj)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True,
+                      allow_nan=False, default=_json_default)
+    # защита от тихой порчи: строка не должна содержать NaN/Infinity
+    assert "NaN" not in text and "Infinity" not in text, \
+        f"строгий JSON: недопустимые токены в {path}"
+    path.write_text(text + "\n", encoding="utf-8")
 
 
 def run_manifest(out_dir: Path, snapshot_id: str, snap: Dict, freeze: str,

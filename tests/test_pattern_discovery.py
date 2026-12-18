@@ -310,39 +310,44 @@ class TestStatistics:
                "horizon": 3, "threshold_atr": 2.0, "direction": "up"}
         def row(val_q, val_lift, oos_lift, wilson_lo, agree, n_ev, n_ct):
             base = {"is_sign": 1.0, "is_effect": 1.4, "sign_mode": 1.0}
-            va = {**key, **base, "q_value_fdr": val_q, "lift": val_lift,
-                  "lift_ci_low": val_lift - 0.15, "wilson_low": val_lift - 0.1,
+            va = {**key, "stage": "val", **base, "q_value_fdr": val_q,
+                  "lift": val_lift, "lift_ci_low": val_lift - 0.15,
+                  "wilson_low": val_lift - 0.1,
                   "n_event": 80, "n_control": 500,
                   "effect": val_lift - 1.0}
-            oo = {**key, **base, "q_value_fdr": 0.05, "lift": oos_lift,
+            oo = {**key, "stage": "oos", **base, "q_value_fdr": 0.05,
+                  "lift": oos_lift,
                   "effect": oos_lift - 1.0, "lift_ci_low": wilson_lo,
                   "wilson_low": wilson_lo,
+                  "boot_lo": wilson_lo, "boot_hi": oos_lift + 0.2,
+                  "boot_B": 2000, "boot_block_dates": 5, "boot_null": 1.0,
                   "tickers_agree": agree, "n_event": n_ev, "n_control": 500}
             return va, oo
         va0, oo0 = row(0.01, 1.4, 1.3, 1.05, 5, 80, 500)
         val = pd.DataFrame([va0])
         oos = pd.DataFrame([oo0])
-        v = classify_verdicts(val, oos, stats)
+        v = classify_verdicts(val, oos, pd.DataFrame(), "deadbeef")
         assert v["verdict"].iloc[0] == "Подтверждённая"
+        assert v["oos_q_ok"].iloc[0] is True or bool(v["oos_q_ok"].iloc[0])
         # малый OOS -> недостаточно данных
         va, oo = row(0.01, 1.4, 1.3, 1.05, 5, 20, 100)
         oos_small = pd.DataFrame([oo])
-        v2 = classify_verdicts(val, oos_small, stats)
+        v2 = classify_verdicts(val, oos_small, pd.DataFrame(), "deadbeef")
         assert v2["verdict"].iloc[0] == "Недостаточно данных"
         # смена знака -> нестабильная
         _, oo = row(0.01, 1.4, 0.7, 0.4, 5, 80, 500)
         oos_flip = pd.DataFrame([oo])
-        v3 = classify_verdicts(val, oos_flip, stats)
+        v3 = classify_verdicts(val, oos_flip, pd.DataFrame(), "deadbeef")
         assert v3["verdict"].iloc[0] == "Нестабильная закономерность"
         # слабый эффект -> перспективная
         _, oo = row(0.01, 1.4, 1.05, 0.9, 5, 80, 500)
         oos_weak = pd.DataFrame([oo])
-        v4 = classify_verdicts(val, oos_weak, stats)
+        v4 = classify_verdicts(val, oos_weak, pd.DataFrame(), "deadbeef")
         assert v4["verdict"].iloc[0] == "Перспективная гипотеза"
         # VAL не прошла q -> не подтверждено
         va, _ = row(0.9, 1.4, 1.3, 1.05, 5, 80, 500)
         val_fail = pd.DataFrame([va])
-        v5 = classify_verdicts(val_fail, oos, stats)
+        v5 = classify_verdicts(val_fail, oos, pd.DataFrame(), "deadbeef")
         assert v5["verdict"].iloc[0] == "Не подтверждено"
 
 
@@ -484,7 +489,7 @@ class TestFullFlowIntegration:
         assert len(oos_res) == 2
         # разные горизонты дают РАЗНЫЕ статистики (дефект v1 устранён)
         assert pd.isna(val_res.loc[0, "lift"]) or pd.notna(val_res.loc[0, "lift"])
-        ver = classify_verdicts(val_res, oos_res, config5.STATS)
+        ver = classify_verdicts(val_res, oos_res, pd.DataFrame(), "deadbeef")
         assert len(ver) == 2
         assert set(ver["verdict"]).issubset(
             {"Подтверждённая", "Перспективная гипотеза",

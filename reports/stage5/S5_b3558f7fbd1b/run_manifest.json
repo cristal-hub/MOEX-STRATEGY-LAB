@@ -1,0 +1,28 @@
+{
+  "elapsed_seconds": 576.17,
+  "environment": {
+    "numpy": "2.1.3",
+    "pandas": "2.2.3",
+    "platform": "Linux-5.10.134-013.15.kangaroo.al8.x86_64-x86_64-with-glibc2.41",
+    "python": "3.12.16"
+  },
+  "freeze_sha256": "c6ee65c9b9aa83e0d2ab3e82defc50eb3b9584cdae1ee6de8c121ad547815554",
+  "input_hashes": {
+    "GAZP_5m.csv": "d8e408365f2907037e4849825cd528005dd9a649b305136f575516b09ae88d44",
+    "GAZP_synthetic_demo_5m.csv": "4600abfb043c121f2d98788ee6ee83149517ad4158c3851b5622161ebdb8cd76",
+    "LKOH_5m.csv": "900f48714623fb20e0e17be3fabcb1dfa093ae82f285401648b33fc2127e8224",
+    "LKOH_dirty_demo_5m.csv": "49576f241700c12f188d36a13c924ca2c9bacc9a60af6dc88725b8ca5e8056ae",
+    "ROSN_5m.csv": "619e813cfd58fe45a8ea7fc8a1e212b04ddfce0b073f66fc34779948f4a810bb",
+    "SBER_5m.csv": "36ea2d5fcfb93c4dc9a397cdd80cf8c0c4d40a5722946a6e4408456d515f32ca",
+    "SBER_synthetic_demo_5m.csv": "49b803847985a26dec5244c08c58e9c9fdabc2d2893044d5ebfe71c10ae6b5b0",
+    "VTBR_5m.csv": "878d01b48b7882d4008d4a2559a52a73760a08d31cd50d88272ee7367ee059c9"
+  },
+  "n_bars": 34320,
+  "n_observations": 130100,
+  "n_tickers": 5,
+  "no_network": true,
+  "peak_memory_mb": 194.0,
+  "research_only": true,
+  "snapshot_id": "S5_b3558f7fbd1b",
+  "stage5_version": "stage5-correction01-1.0.0"
+}

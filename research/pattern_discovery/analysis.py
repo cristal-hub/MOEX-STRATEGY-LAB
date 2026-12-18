@@ -136,13 +136,40 @@ def screen_univariate(sub: pd.DataFrame, stage: str,
     return res
 
 
+TercileCuts = Dict[Tuple[str, int], Tuple[float, float]]
+
+
+def tercile_masks(v_all: np.ndarray, q1: float, q2: float
+                  ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """НЕпересекающиеся группы low/mid/high по конечным значениям.
+
+    low  = v <= q1;  mid = q1 < v <= q2;  high = v > q2.
+    Связки на границах: значение, равное q1, попадает в low, равное q2 —
+    в mid (одно наблюдение — ровно одна группа). Возвращает (low, mid, high).
+    """
+    finite = np.isfinite(v_all)
+    low = finite & (v_all <= q1)
+    mid = finite & (v_all > q1) & (v_all <= q2)
+    high = finite & (v_all > q2)
+    if np.isfinite(q1) and np.isfinite(q2):
+        n = int(finite.sum())
+        assert int(low.sum()) + int(mid.sum()) + int(high.sum()) == n, \
+            "терцильные группы не покрывают выборку ровно один раз"
+        assert not (low & mid).any() and not (mid & high).any() \
+            and not (low & high).any(), "пересечение терцильных групп"
+    return low, mid, high
+
+
 def screen_tercile(sub: pd.DataFrame, stage: str,
-                   cuts: Optional[Dict[str, Tuple[float, float]]]) -> tuple[pd.DataFrame, Dict[str, Tuple[float, float]]]:
+                   cuts: Optional[TercileCuts]) -> tuple[pd.DataFrame, TercileCuts]:
     """Семейство 2: тертили low/mid/high, условные вероятности и lift.
 
+    Correction 01: (а) группы low/mid/high НЕПЕРЕСЕКАЮЩИЕСЯ (раньше mid для
+    low включал low+mid, для high — mid+high); (б) пороги хранятся по ключу
+    (feature, horizon) — раньше перезаписывались последним горизонтом.
     Точки разбиения — только на IS (pooled, все тикеры); на VAL/OOS
-    используются те же значения (cuts передаются дальше). Гипотеза —
-    отклонение частоты события в группе от середины (mid), z-тест.
+    используются те же значения (cuts передаются дальше, без пересчёта).
+    Гипотеза — отклонение частоты события в группе от чистой mid, z-тест.
     """
     stats = config5.STATS
     own_cuts = cuts is None
@@ -156,26 +183,25 @@ def screen_tercile(sub: pd.DataFrame, stage: str,
         for feature in CONT_FEATURES:
             v_all = sub_h[feature].to_numpy(float)
             finite = np.isfinite(v_all)
+            key = (feature, horizon)
             if own_cuts:
                 v_is_finite = _finite(v_all)
                 if len(v_is_finite) < 30:
-                    cuts[feature] = (np.nan, np.nan)
+                    cuts[key] = (np.nan, np.nan)
                 else:
-                    cuts[feature] = tuple(np.quantile(v_is_finite, [1 / 3, 2 / 3]))
-            q1, q2 = cuts[feature]
+                    cuts[key] = tuple(np.quantile(v_is_finite, [1 / 3, 2 / 3]))
+            q1, q2 = cuts[key]
+            low, mid, high = tercile_masks(v_all, q1, q2)
             for thr_label, thr in _Q.items():
                 for direction in ("up", "down"):
                     event, _ = _event_masks(sub_h, thr_label, direction)
                     base_n = int((event & finite).sum())
                     base_p = base_n / int(finite.sum()) if finite.sum() else np.nan
-                    for side, mask in (("low", finite & (v_all <= q1)),
-                                       ("high", finite & (v_all > q2))):
+                    for side, mask in (("low", low), ("high", high)):
                         n_g = int(mask.sum())
                         n_eg = int((event & mask).sum())
                         p_g = n_eg / n_g if n_g else np.nan
                         lo, hi = wilson_ci(n_eg, n_g, stats["z_alpha"])
-                        mid = finite & (v_all > q1 if side == "high" else v_all <= q2)
-                        mid &= finite
                         n_mid = int(mid.sum())
                         n_em = int((event & mid).sum())
                         diff, p_z = two_prop_z(n_eg, n_g, n_em, n_mid)
@@ -272,6 +298,8 @@ def select_candidates(is_results: ScreenResult) -> pd.DataFrame:
                     "is_q": r["q_value_fdr"]})
     for fam in ("tercile", "sequence"):
         df = getattr(is_results, fam)
+        if not len(df) or "q_value_fdr" not in df.columns:
+            continue
         sel = df[(df["q_value_fdr"] < stats["fdr_q"])
                  & (df["n_event_group"] >= stats["min_group_n_event"])
                  & (df["lift"] > 1.0)
@@ -308,14 +336,10 @@ def _group_masks(sub: pd.DataFrame, cand_row, cut: Tuple[float, float]
     if fam == "tercile":
         q1, q2 = cut
         v = sub[feature].to_numpy(float)
-        finite = np.isfinite(v) & np.isfinite(q1)
+        low, mid, high = tercile_masks(v, q1, q2)
         if side == "low":
-            grp = finite & (v <= q1)
-            contrast = finite & (v > q1) & (v <= q2)
-        else:
-            grp = finite & (v > q2)
-            contrast = finite & (v <= q2) & (v > q1)
-        return grp, contrast
+            return low, mid
+        return high, mid
     col = sub[feature]
     valid = col.notna().to_numpy()
     grp = (col == True).to_numpy() & valid  # noqa: E712
@@ -337,7 +361,7 @@ def evaluate_candidate(bars, tgt, segment, cand: pd.DataFrame,
         same_h = sub["horizon"] == c["horizon"]
         sub_f = sub[same_h]
         sub_h = sub_f[_thin_mask(sub_f, int(c["horizon"]))]
-        cut = cuts.get(c["feature"], (np.nan, np.nan))
+        cut = cuts.get((c["feature"], int(c["horizon"])), (np.nan, np.nan))
         grp, contrast = _group_masks(sub_h, c, cut)
         if c["family"] == "univariate":
             thr_label = str(float(c["threshold_atr"])).replace(".", "_")
@@ -349,12 +373,21 @@ def evaluate_candidate(bars, tgt, segment, cand: pd.DataFrame,
             n_ev, n_ct = int(m_ev.sum()), int(m_ct.sum())
             u1, p = mann_whitney_u(v[m_ev], v[m_ct])
             delta = 2.0 * u1 / (n_ev * n_ct) - 1.0 if n_ev and n_ct else np.nan
+            # торговые даты групп (число независимых единиц, ТЗ §5)
+            tkd = pd.to_datetime(sub_h.loc[m_ev, "timestamp"]).dt.date if n_ev else pd.Series([], dtype=object)
+            ctd = pd.to_datetime(sub_h.loc[m_ct, "timestamp"]).dt.date if n_ct else pd.Series([], dtype=object)
+            base_n_u = int((event & finite).sum())
             rows.append({**c.to_dict(), "stage": stage,
                          "n_event": n_ev, "n_group": n_ev,
                          "n_control": n_ct, "n_contrast": n_ct,
+                         "n_obs": int(len(sub_h)),
+                         "n_dates_event": int(tkd.nunique()),
+                         "n_dates_control": int(ctd.nunique()),
+                         "p_base": base_n_u / int(finite.sum()) if finite.sum() else np.nan,
                          "effect": delta, "lift": np.nan,
                          "p_group": np.nan, "wilson_low": np.nan,
                          "wilson_high": np.nan,
+                         "share_no_event": np.nan, "miss_rate": np.nan,
                          "p_value": p, "effect_sign": np.sign(delta),
                          "is_sign": np.sign(c["is_effect"])})
             # по тикерам: знак дельты на каждом тикере (согласованность §11)
@@ -375,7 +408,7 @@ def evaluate_candidate(bars, tgt, segment, cand: pd.DataFrame,
                                    "stage": stage, "ticker": ticker,
                                    "n_group": n_ev_t, "n_event_group": n_ev_t,
                                    "p_group": np.nan, "lift": np.nan,
-                                   "sign": np.sign(d_t)})
+                                   "effect": d_t, "sign": np.sign(d_t)})
         else:
             thr_label = str(float(c["threshold_atr"])).replace(".", "_")
             event, _ = _event_masks(sub_h, thr_label, c["direction"])
@@ -386,19 +419,29 @@ def evaluate_candidate(bars, tgt, segment, cand: pd.DataFrame,
             n_c = int(contrast.sum())
             n_ec = int((event & contrast).sum())
             diff, p_z = two_prop_z(n_eg, n_g, n_ec, n_c)
+            if c["family"] == "tercile":
+                denom = int(np.isfinite(sub_h[c["feature"]].to_numpy(float)).sum())
+            else:
+                denom = int(sub_h[c["feature"]].notna().sum())
             base_n = int(event.sum())
-            base_p = base_n / len(sub_h) if len(sub_h) else np.nan
+            base_p = base_n / denom if denom else np.nan
             lift = p_g / base_p if n_g and base_p and base_p > 0 else np.nan
-            l_lo, l_hi = lift_ci_katz(n_eg, n_g, base_n, len(sub_h), stats["z_alpha"])
+            l_lo, l_hi = lift_ci_katz(n_eg, n_g, base_n, denom, stats["z_alpha"])
+            gd = pd.to_datetime(sub_h.loc[grp, "timestamp"]).dt.date if n_g else pd.Series([], dtype=object)
             rows.append({**c.to_dict(), "stage": stage,
                          "n_event": base_n, "n_group": n_g,
                          "n_event_group": n_eg,
                          "n_control": n_c, "n_contrast": n_c,
                          "n_event_contrast": n_ec,
+                         "n_obs": int(len(sub_h)),
+                         "n_dates_group": int(gd.nunique()),
+                         "p_base": base_p,
                          "effect": diff, "lift": lift,
                          "lift_ci_low": l_lo, "lift_ci_high": l_hi,
                          "p_group": p_g, "wilson_low": lo,
                          "wilson_high": hi,
+                         "share_no_event": (1.0 - p_g) if n_g else np.nan,
+                         "miss_rate": (1.0 - n_eg / base_n) if base_n else np.nan,
                          "p_value": p_z,
                          "effect_sign": np.sign(lift - 1.0) if np.isfinite(lift) else np.nan,
                          "is_sign": np.sign(c["is_effect"] - 1.0)})
@@ -441,14 +484,26 @@ def evaluate_candidate(bars, tgt, segment, cand: pd.DataFrame,
     return res, pt
 
 
-def bootstrap_effect_ci(bars, tgt, segment, cand_row,
+def candidate_seed(freeze: str, cand_row) -> int:
+    """Детерминированный сид на кандидата: SHA256(freeze + ключ кандидата)."""
+    import hashlib
+    key = "|".join(str(cand_row[k]) for k in ("family", "feature", "side",
+                                              "horizon", "threshold_atr",
+                                              "direction"))
+    return int(hashlib.sha256((freeze + "|" + key).encode("utf-8")).hexdigest()[:16], 16)
+
+
+def bootstrap_effect_ci(bars, tgt, segment, cand_row, sub_all,
                         cuts, n_replicates, block_dates, rng) -> Dict[str, float]:
-    """Date-block bootstrap CI эффекта кандидата (только для финалистов OOS)."""
-    sub_all = _feature_matrix(bars, tgt, segment)
+    """Date-block bootstrap CI эффекта кандидата на сегменте OOS.
+
+    Correction 01: CI обязателен для каждого кандидата (лимит снят);
+    единица — (тикер, дата), блок — block_dates подряд дат одного тикера.
+    """
     h_c = int(cand_row["horizon"])
     sub_f = sub_all[sub_all["horizon"] == h_c]
     sub = sub_f[_thin_mask(sub_f, h_c)]
-    cut = cuts.get(cand_row["feature"], (np.nan, np.nan))
+    cut = cuts.get((cand_row["feature"], h_c), (np.nan, np.nan))
     grp, contrast = _group_masks(sub, cand_row, cut)
     thr_label = str(float(cand_row["threshold_atr"])).replace(".", "_")
     direction = cand_row["direction"]
@@ -493,23 +548,113 @@ def bootstrap_effect_ci(bars, tgt, segment, cand_row,
             "boot_empty": int(n_replicates - len(finite))}
 
 
+def _candidate_sign_chain(r, univariate: bool) -> tuple:
+    """(dir_sign_oos, sign_ok цепочки is->val->oos, sign_flip).
+
+    Знак эффекта: univariate — знак дельты (null=0); tercile/sequence —
+    знак (lift - 1) по ОДНОЙ И ТОЙ ЖЕ метрике lift на всех стадиях.
+    """
+    if univariate:
+        s_is = np.sign(r["val_is_effect"])
+        s_val = np.sign(r["val_effect"])
+        dir_sign = np.sign(r["oos_effect"])
+    else:
+        s_is = np.sign(r["val_is_effect"] - 1.0)
+        s_val = np.sign(r["val_lift"] - 1.0)
+        dir_sign = np.sign(r["oos_lift"] - 1.0)
+    sign_ok = bool(s_is == s_val == dir_sign)
+    return dir_sign, sign_ok, bool(np.isfinite(dir_sign) and dir_sign != s_is)
+
+
 def classify_verdicts(val_res: pd.DataFrame, oos_res: pd.DataFrame,
-                      stats: Dict) -> pd.DataFrame:
-    """Категории ТЗ §12 по заранее зафиксированным критериям."""
+                      pt_oos: pd.DataFrame, freeze: str) -> pd.DataFrame:
+    """Вердикты v5 (Correction 01): OOS FDR + реальный CI в решении.
+
+    Правила зафиксированы в config5.STATS["verdict_rules_v5"] ДО пересчёта:
+    1) Недостаточно данных — малые группы или отсутствующая статистика;
+    2) Подтверждённая — val_pass И oos_q<alpha (семейство OOS_C) И
+       точечный эффект >= порога И знак IS->VAL->OOS совпадает И
+       date-block bootstrap CI не накрывает null И согласие >=4/5 тикеров;
+    3) Нестабильная; 4) Перспективная; 5) Не подтверждено.
+    Каждая строка несёт family/m_hypotheses/correction_method/alpha
+    и список невыполненных критериев failed_criteria.
+    """
     stats = config5.STATS
-    val = val_res.copy()
-    oo = oos_res.copy()
+    alpha = stats["fdr_q"]
     key_cols = ["family", "feature", "side", "horizon", "threshold_atr",
                 "direction"]
-    val = val.add_prefix("val_")
-    oo = oo.add_prefix("oos_")
+    val = val_res.add_prefix("val_")
+    oo = oos_res.add_prefix("oos_")
     val = val.rename(columns={"val_" + k: k for k in key_cols})
     oo = oo.rename(columns={"oos_" + k: k for k in key_cols})
+    # stage НЕ ключ merge: у VAL/OOS он различается по определению
     merged = val.merge(oo, on=key_cols, how="inner", suffixes=("", "_o"))
+    m_oos = int(len(oo))
+    # разброс эффекта и число тикеров — из per-ticker результатов OOS
+    if len(pt_oos) and {"effect", "ticker", "stage"}.issubset(pt_oos.columns):
+        spread = (pt_oos.drop(columns=["stage"])
+                  .groupby(key_cols, sort=False)
+                  .agg(effect_min=("effect", "min"), effect_max=("effect", "max"),
+                       effect_std=("effect", "std"),
+                       n_tickers=("ticker", "nunique")).reset_index())
+    else:
+        spread = pd.DataFrame(columns=key_cols + ["effect_min",
+                                                  "effect_max", "effect_std",
+                                                  "n_tickers"])
+    merged = merged.merge(spread, on=key_cols, how="left")
     rows = []
     for _, r in merged.iterrows():
         univariate = r["family"] == "univariate"
-        val_pass = bool(r["val_q_value_fdr"] < stats["fdr_q"])
+        failed = []
+        # 1) отсутствующая статистика
+        required = ["oos_effect", "oos_q_value_fdr", "oos_boot_lo", "oos_boot_hi"]
+        if not univariate:
+            required += ["oos_lift"]
+        ci_policy = stats["ci_policy"]
+        if ci_policy.get("required_for_confirmation"):
+            required += ["oos_boot_B", "oos_boot_block_dates"]
+        missing = []
+        for f in required:
+            v_raw = r.get(f, np.nan)
+            try:
+                v_num = float(v_raw)
+            except (TypeError, ValueError):
+                missing.append(f)
+                continue
+            if not np.isfinite(v_num):
+                missing.append(f)
+        # B и длина блока должны соответствовать замороженной политике CI
+        if not missing and ci_policy.get("required_for_confirmation"):
+            if float(r["oos_boot_B"]) < ci_policy["n_replicates"] \
+                    or float(r["oos_boot_block_dates"]) != ci_policy["block_dates"]:
+                missing.append("boot_config_mismatch")
+        if missing:
+            rows.append({**r.to_dict(), "val_pass": np.nan,
+                         "m_hypotheses_oos_c": m_oos, "alpha": alpha,
+                         "correction_method": stats["correction_method"],
+                         "failed_criteria": ";".join(["missing:" + f for f in missing]),
+                         "oos_point_ok": np.nan, "oos_sign_ok": np.nan,
+                         "oos_ci_ok": np.nan, "oos_q_ok": np.nan,
+                         "oos_agree_ok": np.nan, "ticker_scope": np.nan,
+                         "verdict": "Недостаточно данных"})
+            continue
+        # 2) малые группы
+        n_ev_oos = r["oos_n_event"]
+        n_ct_oos = r["oos_n_control"]
+        if n_ev_oos < stats["min_group_n_event"] or n_ct_oos < stats["min_group_n_control"]:
+            rows.append({**r.to_dict(), "val_pass": np.nan,
+                         "m_hypotheses_oos_c": m_oos, "alpha": alpha,
+                         "correction_method": stats["correction_method"],
+                         "failed_criteria": "insufficient_n",
+                         "oos_point_ok": np.nan, "oos_sign_ok": np.nan,
+                         "oos_ci_ok": np.nan, "oos_q_ok": np.nan,
+                         "oos_agree_ok": np.nan, "ticker_scope": np.nan,
+                         "verdict": "Недостаточно данных"})
+            continue
+        # 3) строгие критерии подтверждения
+        val_pass = bool(r["val_q_value_fdr"] < alpha)
+        if not val_pass:
+            failed.append("val_q")
         if univariate:
             val_pass = val_pass and (np.sign(r["val_effect"]) == r["val_is_sign"]) \
                 and abs(r["val_effect"]) >= stats["min_abs_delta"]
@@ -517,45 +662,105 @@ def classify_verdicts(val_res: pd.DataFrame, oos_res: pd.DataFrame,
             val_pass = val_pass and (r["val_lift"] > 1.0) \
                 and (r["val_lift_ci_low"] > 1.0) \
                 and (np.sign(r["val_lift"] - 1.0) == r["val_is_sign"])
-        n_ev_oos = r["oos_n_event"]
-        n_ct_oos = r["oos_n_control"]
-        if n_ev_oos < stats["min_group_n_event"] or n_ct_oos < stats["min_group_n_control"]:
-            rows.append({**r.to_dict(), "val_pass": val_pass,
-                         "oos_point_ok": np.nan,
-                         "verdict": "Недостаточно данных"})
-            continue
-        if univariate:
-            oos_effect = r["oos_effect"]
-            dir_sign = np.sign(oos_effect)
-            point_ok = abs(oos_effect) >= stats["min_abs_delta"]
-            sign_ok = dir_sign == r["val_is_sign"]
-            ci_ok = point_ok and sign_ok  # для дельты CI — bootstrap ниже
-            agree_ok = r["oos_tickers_agree"] >= stats["min_tickers_agree"]
-        else:
-            oos_effect = r["oos_lift"]
-            dir_sign = np.sign(oos_effect - 1.0)
-            point_ok = oos_effect >= stats["confirm_lift_point"]
-            sign_ok = dir_sign == r["val_is_sign"]
-            ci_ok = r["oos_lift_ci_low"] > 1.0
-            agree_ok = r["oos_tickers_agree"] >= stats["min_tickers_agree"]
-        sign_flip = bool(np.isfinite(dir_sign) and dir_sign != r["val_is_sign"])
-        # перспектива: точечный эффект >= порога на IS и VAL (независимо от OOS)
-        if univariate:
-            stage_point_ok = (abs(r["val_is_effect"]) >= stats["min_abs_delta"]
-                              and abs(r["val_effect"]) >= stats["min_abs_delta"])
-        else:
-            stage_point_ok = (r["val_is_effect"] >= stats["confirm_lift_point"]
-                              and r["val_lift"] >= stats["confirm_lift_point"])
-        if val_pass and point_ok and sign_ok and ci_ok and agree_ok:
+        oos_effect = r["oos_effect"] if univariate else r["oos_lift"]
+        null = 0.0 if univariate else 1.0
+        point_ok = (abs(oos_effect) >= stats["min_abs_delta"]) if univariate \
+            else (oos_effect >= stats["confirm_lift_point"])
+        if not point_ok:
+            failed.append("point_effect")
+        dir_sign, sign_ok, sign_flip = _candidate_sign_chain(r, univariate)
+        if not sign_ok:
+            failed.append("sign_chain")
+        q_ok = bool(r["oos_q_value_fdr"] < alpha)  # ДЕФЕКТ №1 исправлен
+        if not q_ok:
+            failed.append("oos_q>=alpha")
+        # ДЕФЕКТ №2 исправлен: реальный bootstrap CI; инвертированные
+        # границы (lo > hi) невалидны и подтверждение запрещают
+        ci_ok = bool(r["oos_boot_lo"] <= r["oos_boot_hi"]
+                     and ((r["oos_boot_lo"] > null and r["oos_boot_hi"] > null)
+                          or (r["oos_boot_lo"] < null and r["oos_boot_hi"] < null)))
+        if not ci_ok:
+            failed.append("ci_includes_null" if r["oos_boot_lo"] <= r["oos_boot_hi"]
+                          else "ci_inverted")
+        agree_ok = bool(r["oos_tickers_agree"] >= stats["min_tickers_agree"])
+        if not agree_ok:
+            failed.append("tickers_agree<4")
+        n_same = int(r.get("oos_tickers_agree", np.nan))
+        scope = ("universal_5of5" if n_same == 5
+                 else ("multi_4of5" if n_same == 4 else "single_ticker"))
+        if val_pass and q_ok and point_ok and sign_ok and ci_ok and agree_ok:
             verdict = "Подтверждённая"
         elif (not agree_ok) or sign_flip:
             verdict = "Нестабильная закономерность"
-        elif val_pass and stage_point_ok:
-            verdict = "Перспективная гипотеза"
         else:
-            verdict = "Не подтверждено"
+            if univariate:
+                stage_point_ok = (abs(r["val_is_effect"]) >= stats["min_abs_delta"]
+                                  and abs(r["val_effect"]) >= stats["min_abs_delta"])
+            else:
+                stage_point_ok = (r["val_is_effect"] >= stats["confirm_lift_point"]
+                                  and r["val_lift"] >= stats["confirm_lift_point"])
+            verdict = "Перспективная гипотеза" if (val_pass and stage_point_ok) \
+                else "Не подтверждено"
         rows.append({**r.to_dict(), "val_pass": val_pass,
+                     "m_hypotheses_oos_c": m_oos, "alpha": alpha,
+                     "correction_method": stats["correction_method"],
+                     "failed_criteria": ";".join(failed) if failed else "",
                      "oos_point_ok": point_ok, "oos_sign_ok": sign_ok,
-                     "oos_ci_ok": ci_ok, "oos_agree_ok": agree_ok,
+                     "oos_ci_ok": ci_ok, "oos_q_ok": q_ok,
+                     "oos_agree_ok": agree_ok, "ticker_scope": scope,
                      "verdict": verdict})
     return pd.DataFrame(rows)
+
+
+def bootstrap_oos_candidates(bars, tgt, cand: pd.DataFrame, cuts: TercileCuts,
+                             freeze: str) -> pd.DataFrame:
+    """Bootstrap CI для ВСЕХ кандидатов на OOS (Correction 01, лимит снят).
+
+    Primary: B=2000, блок 5 торговых дат; чувствительность: блок 2 и 10
+    (config5 ci_policy.sensitivity_block_dates). Сид каждого кандидата
+    детерминирован (candidate_seed).
+    """
+    ci = config5.STATS["ci_policy"]
+    oos_matrix = _feature_matrix(bars, tgt, "oos")
+    out = []
+    for _, c in cand.iterrows():
+        row = {k: c[k] for k in ("family", "feature", "side", "horizon",
+                                 "threshold_atr", "direction")}
+        rng = np.random.default_rng(candidate_seed(freeze, c))
+        primary = bootstrap_effect_ci(bars, tgt, "oos", c, oos_matrix, cuts,
+                                      ci["n_replicates"], ci["block_dates"], rng)
+        row.update({"boot_lo": primary["boot_lo"], "boot_hi": primary["boot_hi"],
+                    "boot_empty": primary["boot_empty"],
+                    "boot_B": ci["n_replicates"],
+                    "boot_block_dates": ci["block_dates"],
+                    "boot_null": 0.0 if c["family"] == "univariate" else 1.0})
+        for b in ci["sensitivity_block_dates"]:
+            if b == ci["block_dates"]:
+                continue
+            rng_b = np.random.default_rng(candidate_seed(freeze, c) + b)
+            res_b = bootstrap_effect_ci(bars, tgt, "oos", c, oos_matrix, cuts,
+                                        ci["n_replicates"], b, rng_b)
+            row[f"boot_lo_b{b}"] = res_b["boot_lo"]
+            row[f"boot_hi_b{b}"] = res_b["boot_hi"]
+        out.append(row)
+    return pd.DataFrame(out)
+
+
+def per_ticker_bootstrap_ci(bars, tgt, cand: pd.DataFrame, cuts: TercileCuts,
+                            freeze: str, n_replicates: int = 2000,
+                            block_dates: int = 5) -> pd.DataFrame:
+    """Per-ticker bootstrap CI для финалистов (отчётный уровень, ТЗ §6)."""
+    oos_matrix = _feature_matrix(bars, tgt, "oos")
+    out = []
+    for _, c in cand.iterrows():
+        for ticker in ("GAZP", "LKOH", "ROSN", "SBER", "VTBR"):
+            row = {k: c[k] for k in ("family", "feature", "side", "horizon",
+                                     "threshold_atr", "direction")}
+            row["ticker"] = ticker
+            rng = np.random.default_rng(candidate_seed(freeze, c) + hash(ticker) % 100000)
+            sub_all = oos_matrix[oos_matrix["ticker"] == ticker]
+            res = bootstrap_effect_ci(bars, tgt, "oos", c, sub_all, cuts,
+                                      n_replicates, block_dates, rng)
+            row.update(res)
+            out.append(row)
+    return pd.DataFrame(out)
