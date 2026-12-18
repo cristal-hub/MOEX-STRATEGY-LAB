@@ -261,6 +261,7 @@ def wild_cluster_pvalue(contrib: np.ndarray, unit_ids: np.ndarray,
     """
     if len(contrib) == 0 or not np.isfinite(t_obs):
         return float("nan"), 0, 0
+    unit_ids = np.asarray(unit_ids, dtype=int)
     n_units = int(unit_ids.max()) + 1 if len(unit_ids) else 0
     if n_units < 2:
         return float("nan"), n_units, 0
@@ -272,6 +273,218 @@ def wild_cluster_pvalue(contrib: np.ndarray, unit_ids: np.ndarray,
     centered = delta_star - np.mean(delta_star)
     n_ge = int(np.sum(np.abs(centered) >= abs(t_obs)))
     return float((n_ge + 1) / (B + 1)), n_units, n_ge
+
+
+# ------------------------------------- Correction 03: панельная машина
+
+def bh_strict(pvalues: List[float]) -> np.ndarray:
+    """BH/FDR Correction 03: NaN/Inf p-values исключаются из семейства
+    (не превращаются в нули и не получают благоприятный q); q считается
+    по числу ВАЛИДНЫХ гипотез m_valid; NaN-гипотезы получают q=NaN.
+    Stage 3 benjamini_hochberg (research/robustness.py, защищён) не
+    меняется: NaN 'заражал' q соседей через accumulate."""
+    p = np.asarray(list(pvalues), dtype=float)
+    valid = np.isfinite(p) & (p >= 0) & (p <= 1)
+    out = np.full(len(p), np.nan)
+    pv = p[valid]
+    m = len(pv)
+    if m == 0:
+        return out
+    order = np.argsort(pv, kind="stable")
+    q = pv[order] * m / np.arange(1, m + 1, dtype=float)
+    q = np.minimum.accumulate(q[::-1])[::-1]
+    q = np.minimum(q, 1.0)
+    res = np.empty(m, dtype=float)
+    res[order] = q
+    out[np.where(valid)[0]] = res
+    return out
+
+
+def cliff_delta_contributions(x: np.ndarray, ev: np.ndarray, ct: np.ndarray,
+                              date_idx: np.ndarray) -> dict:
+    """Вклады и достаточные статистики Cliff's delta по календарным датам.
+
+    Estimand: delta = sum_{i in ev, j in ct} s_ij / (n1*n2),
+    s_ij = sign(x_i - x_j) (ties = 0) — согласовано с Mann-Whitney:
+    delta = P(X_ev > X_ct) - P(X_ev < X_ct), H0: P(>) = P(<) (delta = 0).
+    Вклады: c_i = (1/(2*n1*n2)) * sum_j s_ij -> sum(c) = delta (null = 0).
+    Синхронизация: вклады всех тикеров одной календарной даты агрегируются
+    в одну дату-единицу (общий рыночный шок получает общий вес).
+    Возвращает dict: contrib (по строкам), c_date (по датам), null=1,
+    point=delta, S матрица дат (для точного ресэмплинга delta), n1/n2 по датам.
+    """
+    fin = np.isfinite(x)
+    ev = ev & fin
+    ct = ct & fin
+    n1, n2 = int(ev.sum()), int(ct.sum())
+    if n1 == 0 or n2 == 0:
+        return {"valid": False}
+    D = int(date_idx.max()) + 1
+    x_ev, x_ct = x[ev], x[ct]
+    s = np.sign(x_ev[:, None] - x_ct[None, :])  # пары (n1, n2)
+    delta = float(s.sum()) / (n1 * n2)
+    # вклады строк (половина парной суммы на строку): sum(contrib) == delta
+    contrib = np.zeros(len(x))
+    contrib[ev] = 0.5 * s.sum(axis=1) / (n1 * n2)
+    contrib[ct] = 0.5 * s.sum(axis=0) / (n1 * n2)
+    # достаточные статистики по календарным датам
+    d_ev, d_ct = date_idx[ev], date_idx[ct]
+    S = np.zeros((D, D))
+    np.add.at(S, (d_ev[:, None], d_ct[None, :]), s)  # S[d,d'] = sum s_ij
+    n1_d = np.bincount(d_ev, minlength=D).astype(float)
+    n2_d = np.bincount(d_ct, minlength=D).astype(float)
+    E_d = np.bincount(date_idx, weights=ev.astype(float), minlength=D)
+    Cn_d = np.bincount(date_idx, minlength=D).astype(float)
+    c_date = np.zeros(D)
+    np.add.at(c_date, date_idx, contrib)
+    # сумма вкладов должна давать point (null = 0)
+    assert abs(float(contrib.sum()) - delta) < 1e-8, \
+        "сумма вкладов Cliff's delta != point estimate"
+    return {"valid": True, "kind": "delta", "null": 0.0, "point": float(delta),
+            "contrib": contrib, "c_date": c_date, "S": S,
+            "n1_d": n1_d, "n2_d": n2_d, "E_d": E_d, "Cn_d": Cn_d}
+
+
+def prop_diff_contributions(e: np.ndarray, grp: np.ndarray, contrast: np.ndarray,
+                            date_idx: np.ndarray) -> dict:
+    """Вклады prop_diff = p_grp - p_contrast по календарным датам.
+
+    Estimand: p_grp - p_contrast (внутри единой valid-маски; grp/contrast
+    непересекающиеся подмножества valid). H0: p_grp = p_contrast.
+    Вклады: c_i = e_i * (1[i in grp]/n_grp - 1[i in contrast]/n_contrast);
+    sum(c) = prop_diff (null = 0). Синхронизация как в cliff_delta_contributions.
+    """
+    e = np.asarray(e).astype(bool)
+    grp = np.asarray(grp).astype(bool)
+    contrast = np.asarray(contrast).astype(bool)
+    n_g, n_c = int(grp.sum()), int(contrast.sum())
+    if n_g == 0 or n_c == 0:
+        return {"valid": False}
+    D = int(date_idx.max()) + 1
+    contrib = e.astype(float) * (grp.astype(float) / n_g
+                                 - contrast.astype(float) / n_c)
+    point = float(contrib.sum())
+    check = (e & grp).sum() / n_g - (e & contrast).sum() / n_c
+    assert abs(point - float(check)) < 1e-10, \
+        "сумма вкладов prop_diff != point estimate"
+    d_g, d_c = date_idx[grp], date_idx[contrast]
+    EG_d = np.bincount(date_idx[e & grp], minlength=D).astype(float)
+    G_d = np.bincount(d_g, minlength=D).astype(float)
+    EM_d = np.bincount(date_idx[e & contrast], minlength=D).astype(float)
+    C_d = np.bincount(d_c, minlength=D).astype(float)
+    E_d = np.bincount(date_idx, weights=e.astype(float), minlength=D)
+    Cn_d = np.bincount(date_idx, minlength=D).astype(float)
+    c_date = np.zeros(D)
+    np.add.at(c_date, date_idx, contrib)
+    return {"valid": True, "kind": "prop_diff", "null": 0.0,
+            "point": point, "contrib": contrib, "c_date": c_date,
+            "EG_d": EG_d, "G_d": G_d, "EM_d": EM_d, "C_d": C_d,
+            "E_d": E_d, "Cn_d": Cn_d}
+
+
+def panel_blocks_from_cuts(cut_before: np.ndarray, block_dates: int
+                           ) -> List[np.ndarray]:
+    """Блоки последовательных КАЛЕНДАРНЫХ дат, разрезанные по границам
+    continuity любого тикера, длина <= block_dates."""
+    blocks = []
+    start = 0
+    for k in range(1, len(cut_before) + 1):
+        if k == len(cut_before) or cut_before[k] \
+                or (k - start) >= block_dates:
+            blocks.append(np.arange(start, k))
+            start = k
+    return blocks
+
+
+def panel_pairs_pvalue(st: dict, B: int, seed: int, block_len: int) -> float:
+    """Панельный block-pairs bootstrap p-value (Correction 03, основной).
+
+    Ресэмплинг БЛОКОВ из block_len последовательных КАЛЕНДАРНЫХ дат с
+    возвращением (синхронно все тикеры; признаки не пересчитываются по
+    барам — используются достаточные статистики вкладов). Статистика
+    пересчитывается на реплике с её собственными знаменателями:
+    delta: S*/(n1*n2); prop_diff: EG*/G* - EM*/C*.
+    p = (1 + #{|T*_b - mean(T*)| >= |estimand - null|}) / (B + 1),
+    двусторонний, +1-коррекция дискретности.
+    Измеренная калибровка (стресс-сценарии панели 5 тикеров): FP@alpha=0.10
+    <= 0.163 (factor 1.63) -> порог подтверждения alpha_confirmed =
+    alpha / 1.7 (зафиксирован в config5 до прогона).
+    """
+    if not st.get("valid"):
+        return float("nan")
+    rng = np.random.default_rng(seed)
+    D = len(st["c_date"])
+    nb = (D + block_len - 1) // block_len
+    V = np.zeros((B, D))
+    picks = rng.integers(0, nb, size=(B, nb))
+    rows = np.repeat(np.arange(B), nb)
+    chosen = picks.ravel()
+    for off in range(block_len):
+        cols = np.minimum(chosen * block_len + off, D - 1)
+        np.add.at(V, (rows, cols), 1)
+    if st["kind"] == "delta":
+        Sstar = np.einsum("bi,ij,bj->b", V, st["S"], V)
+        n1s, n2s = V @ st["n1_d"], V @ st["n2_d"]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            reps = np.where(n1s * n2s > 0, Sstar / (n1s * n2s), np.nan)
+    else:
+        eg, g = V @ st["EG_d"], V @ st["G_d"]
+        em, c = V @ st["EM_d"], V @ st["C_d"]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            reps = np.where((g > 0) & (c > 0), eg / g - em / c, np.nan)
+    r = reps[np.isfinite(reps)]
+    if len(r) < 10:
+        return float("nan")
+    t_obs = float(st["point"] - st["null"])
+    n_ge = int(np.sum(np.abs(r - np.mean(r)) >= abs(t_obs)))
+    return float((n_ge + 1) / (len(r) + 1))
+
+def panel_block_bootstrap_contrast(st: dict, blocks: List[np.ndarray],
+                                   B: int, seed: int) -> np.ndarray:
+    """Синхронный панельный date-block bootstrap точечного контраста.
+
+    Репликация через достаточные статистики блоков: выбор блока переносит
+    ВСЕ наблюдения ВСЕХ тикеров выбранных дат вместе (синхронность), бары
+    не склеиваются, признаки пересчитываются через линейные статистики.
+    delta: точная формула S*/(n1*n2) на ресэмпле (S* — квадратичная
+    форма матрицы S по датам блока, n1/n2 — суммы счётчиков).
+    prop_diff: EG*/G* - EM*/C*.
+    Возвращает массив репликаций (NaN там, где знаменатель вырожден).
+    """
+    if not st.get("valid"):
+        return np.full(B, np.nan)
+    rng = np.random.default_rng(seed)
+    nb = len(blocks)
+    if st["kind"] == "delta":
+        Sb = np.array([float(st["S"][np.ix_(b, b)].sum()) for b in blocks])
+        n1b = np.array([float(st["n1_d"][b].sum()) for b in blocks])
+        n2b = np.array([float(st["n2_d"][b].sum()) for b in blocks])
+        counters = np.column_stack([Sb, n1b, n2b])
+        picks = rng.integers(0, nb, size=(B, nb))
+        sums = picks @ counters
+        with np.errstate(divide="ignore", invalid="ignore"):
+            denom = sums[:, 1] * sums[:, 2]
+            reps = np.where(denom > 0, sums[:, 0] / denom, np.nan)
+    else:
+        cnt = np.column_stack([st["EG_d"], st["G_d"], st["EM_d"], st["C_d"]])
+        # счётчики блока = суммы по датам блока
+        cnt_b = np.vstack([cnt[b].sum(axis=0) for b in blocks])
+        picks = rng.integers(0, nb, size=(B, nb))
+        sums = picks @ cnt_b
+        with np.errstate(divide="ignore", invalid="ignore"):
+            g = sums[:, 1]
+            c = sums[:, 3]
+            ok = (g > 0) & (c > 0)
+            reps = np.where(ok, sums[:, 0] / g - sums[:, 2] / c, np.nan)
+    return reps
+
+
+def percentile_ci(reps: np.ndarray, level: float = 0.95) -> tuple:
+    r = reps[np.isfinite(reps)]
+    if len(r) < 2:
+        return float("nan"), float("nan")
+    q = (1.0 - level) / 2.0
+    return float(np.quantile(r, q)), float(np.quantile(r, 1.0 - q))
 
 
 def recentered_block_pvalue(reps: np.ndarray, t_obs: float,

@@ -22,7 +22,7 @@ import numpy as np
 import pandas as pd
 
 from research.pattern_discovery import config5
-from research.pattern_discovery.stats_tools import benjamini_hochberg
+from research.pattern_discovery.stats_tools import bh_strict
 from research.pattern_discovery.analysis import (
     ScreenResult, bootstrap_oos_candidates, classify_verdicts,
     evaluate_candidate, per_ticker_bootstrap_ci, screen_sequence,
@@ -139,23 +139,26 @@ def main(argv=None) -> int:
     freeze = config5.freeze_sha()
     boot_df = pd.DataFrame()
     if len(survivors) and len(oos_res):
-        print("Stage 5 Correction 02: date-block bootstrap CI + block-based "
-              "p-value (B=2000, блок 5 дат) для всех OOS-кандидатов...")
-        boot_df = bootstrap_oos_candidates(frame.bars, tgt, survivors_eval, cuts,
-                                           freeze)
+        print("Stage 5 Correction 03: панельная синхронная машина — CI + p-value "
+              "(B=2000, календарные даты, синхронные тикеры)...")
+        boot_df, cal_diag = bootstrap_oos_candidates(frame.bars, tgt,
+                                                     survivors_eval, cuts,
+                                                     freeze)
         key_cols = ["family", "feature", "side", "horizon", "threshold_atr",
                     "direction"]
         p_cols = ["boot_lo", "boot_hi", "boot_empty", "boot_B",
                   "boot_block_dates", "boot_null", "t_obs", "p_value_block",
-                  "p_n_units", "p_method", "p_B",
-                  "p_block_dates", "p_seed", "p_stat_wild", "p_status"]
+                  "p_n_calendar_dates", "p_n_event_dates",
+                  "p_n_control_dates", "p_method", "p_B",
+                  "p_block_dates", "p_seed", "p_estimand", "p_comparison",
+                  "p_wild_diag", "p_status"]
         oos_res = oos_res.merge(boot_df[key_cols + p_cols],
                                 on=key_cols, how="left")
         # Correction 02: BH/FDR семейства OOS_C по BLOCK-BASED p-values.
         # Имя колонки сохраняем q_value_fdr: classify_verdicts добавляет
         # префикс oos_ и вердикт читает oos_q_value_fdr (теперь блоковый).
         oos_res["q_value_fdr_naive"] = oos_res["q_value_fdr"]
-        oos_res["q_value_fdr"] = benjamini_hochberg(
+        oos_res["q_value_fdr"] = bh_strict(
             oos_res["p_value_block"].tolist())
         verdicts = classify_verdicts(val_res, oos_res, pt_oos, freeze)
     else:
@@ -192,6 +195,42 @@ def main(argv=None) -> int:
                        "is_end": str(frame.is_end), "val_end": str(frame.val_end)},
                       out_dir / "snapshot.json")
     write_json_strict(meta, out_dir / "targets_meta.json")
+    # Correction 03: диагностика календаря (ТЗ §3.4)
+    write_csv(pd.DataFrame([cal_diag]), out_dir / "calendar_diagnostics.csv")
+    # Correction 03: машинно-читаемая спецификация гипотез (ТЗ §4.6)
+    ci = config5.STATS["ci_policy"]
+    alpha = config5.STATS["fdr_q"]
+    spec_rows = []
+    for i, (_, r) in enumerate(oos_res.iterrows(), 1):
+        _ok = str(r.get("p_status", "")) == "ok" and \
+            float(r.get("p_n_calendar_dates", np.nan)) >= ci["min_calendar_dates"]
+        status = "ok" if _ok else "insufficient_data"
+        spec_rows.append({
+            "hypothesis_id": f"H{i:03d}",
+            "family": r["family"], "feature": r["feature"],
+            "side": "" if pd.isna(r["side"]) else r["side"],
+            "horizon": int(r["horizon"]),
+            "threshold": float(r["threshold_atr"]),
+            "direction": r["direction"],
+            "comparison": r.get("comparison", r.get("p_comparison", "")),
+            "estimand": r.get("estimand", r.get("p_estimand", "")),
+            "null_hypothesis": ("Cliffs_delta=0 (P(X_ev>X_ct)=P(X_ev<X_ct))"
+                                if r["family"] == "univariate"
+                                else "prop_diff_vs_contrast=0"),
+            "effect_measure": ("cliffs_delta" if r["family"] == "univariate"
+                               else r.get("estimand", "prop_diff")),
+            "inference_method": ci["p_method"],
+            "bootstrap_method": ci["ci_method"],
+            "block_length": int(ci["block_dates"]),
+            "seed": str(r.get("p_seed", "")),
+            "alpha": alpha,
+            "fdr_family": "OOS_C",
+            "family_size": int(len(oos_res)),
+            "minimum_data_requirements": f">= {ci['min_calendar_dates']} "
+                                         f"unique calendar dates; "
+                                         f"n_event>={config5.STATS['min_group_n_event']}",
+            "validity_status": status})
+    write_csv(pd.DataFrame(spec_rows), out_dir / "hypothesis_specification.csv")
     write_csv(base_rates(tgt), out_dir / "base_rates.csv")
     write_csv(is_res.univariate, out_dir / "screen_univariate_is.csv")
     write_csv(is_res.tercile, out_dir / "screen_tercile_is.csv")

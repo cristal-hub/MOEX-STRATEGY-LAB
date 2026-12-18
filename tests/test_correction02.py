@@ -158,8 +158,9 @@ class TestOOSCFamily:
                                 "lift": 1.4, "effect": 0.4,
                                 "boot_lo": 1.05, "boot_hi": 1.6,
                                 "boot_B": 2000, "boot_block_dates": 5,
-                                "boot_null": 1.0, "p_value_block": 0.02,
-                                "p_status": "ok", "tickers_agree": 5,
+                                "boot_null": 0.0, "p_value_block": 0.02,
+                                "p_status": "ok", "p_n_calendar_dates": 90, "p_n_event_dates": 15, "p_n_control_dates": 75, "p_n_event_dates": 15, "p_n_control_dates": 75,
+                  "p_method": "panel_block_pairs_bootstrap_two_sided", "tickers_agree": 5,
                                 "n_event": 80, "n_control": 500}])
         oos_bad = oos_ok.copy()
         oos_bad.loc[0, "p_status"] = "insufficient_blocks"
@@ -181,7 +182,7 @@ class TestOOSCFamily:
                              "is_effect": 1.4, "q_value_fdr": 0.03,
                              "lift": 1.4, "effect": 0.4, "boot_lo": 1.05,
                              "boot_hi": 1.6, "boot_B": 2000,
-                             "boot_block_dates": 5, "boot_null": 1.0,
+                             "boot_block_dates": 5, "boot_null": 0.0,
                              "tickers_agree": 5, "n_event": 80,
                              "n_control": 500}])
         v = classify_verdicts(val, oos, pd.DataFrame(), "deadbeef")

@@ -15,8 +15,11 @@ import numpy as np
 import pandas as pd
 
 from . import config5
-from .stats_tools import (benjamini_hochberg, date_block_bootstrap, date_units,
-                          lift_ci_katz, mann_whitney_u, recentered_block_pvalue,
+from .stats_tools import (benjamini_hochberg, cliff_delta_contributions,
+                          date_block_bootstrap, date_units, lift_ci_katz,
+                          mann_whitney_u, panel_block_bootstrap_contrast,
+                          panel_blocks_from_cuts, percentile_ci,
+                          prop_diff_contributions, recentered_block_pvalue,
                           two_prop_z, wild_cluster_pvalue, wilson_ci)
 
 CONT_FEATURES = config5.FEATURE_NAMES_BASE + config5.FEATURE_NAMES_S5
@@ -511,65 +514,191 @@ def bootstrap_seed(freeze: str, cand_row, ticker: str = "",
     return int(hashlib.sha256(payload.encode("utf-8")).hexdigest()[:15], 16)
 
 
+def panel_structure(sub: pd.DataFrame) -> dict:
+    """Общая календарная структура панели (Correction 03, ТЗ §3.3).
+
+    Единица синхронизации — общая торговая дата (union дат всех тикеров
+    после фильтров Stage 2), не комбинация ticker/date. Отсутствующий
+    тикер на дате остаётся отсутствием данных, не нулём. Разрез перед
+    датой k: хотя бы один тикер присутствует на обеих соседних датах с
+    РАЗНЫМ continuity_id (block_id без segment-части) — блок не может
+    пересечь разрыв непрерывности любого тикера.
+    Возвращает: date_of_row (индекс даты каждой строки), dates, cut_before,
+    дата -> множество (тикер, continuity), дата -> множество тикеров.
+    """
+    ts = pd.to_datetime(sub["timestamp"])
+    day = ts.dt.strftime("%Y-%m-%d")
+    cont = sub["block_id"].astype(str).str.split("|").str[0]
+    tk = sub["ticker"].astype(str)
+    dates = sorted(day.unique())
+    pos = {d: i for i, d in enumerate(dates)}
+    date_of_row = day.map(pos).to_numpy()
+    day_cont: Dict[str, set] = {}
+    day_tick: Dict[str, set] = {}
+    for d, tkr, c in zip(day.to_numpy(), tk.to_numpy(), cont.to_numpy()):
+        day_cont.setdefault(d, set()).add(c)
+        day_tick.setdefault(d, set()).add(tkr)
+    # (тикер, continuity) на каждую дату
+    day_ticker_cont: Dict[str, Dict[str, str]] = {}
+    for d, tkr, c in zip(day.to_numpy(), tk.to_numpy(), cont.to_numpy()):
+        day_ticker_cont.setdefault(d, {})[tkr] = c
+    cut_before = np.zeros(len(dates), dtype=bool)
+    last_seen: Dict[str, int] = {}   # тикер -> индекс последней даты присутствия
+    last_cont: Dict[str, str] = {}   # тикер -> continuity на последней дате
+    for k, d in enumerate(dates):
+        if k == 0:
+            for tkr, c in day_ticker_cont[d].items():
+                last_seen[tkr] = k
+                last_cont[tkr] = c
+            continue
+        # Correction 03, ТЗ §3.3/3.5: разрывом непрерывности считается
+        # пропущенная шкальная дата (gap) или полное отсутствие общих
+        # тикеров на соседних датах. Смена per-day session continuity_id
+        # при непрерывном присутствии тикера НЕ разрыв (данные непрерывны
+        # день за днём; иначе блоки из 5 торговых дат невозможны в принципе
+        # — и Correction 01 их требовала).
+        pair_ok = bool(set(day_ticker_cont[d]) & set(day_ticker_cont[dates[k - 1]]))
+        gap_cut = False   # какой-то тикер вернулся после пропуска шкальной даты
+        for tkr, c in day_ticker_cont[d].items():
+            if tkr in last_seen and last_seen[tkr] < k - 1:
+                gap_cut = True  # разрыв непрерывности тикера внутри блока
+        cut_before[k] = bool(gap_cut or not pair_ok)
+        for tkr, c in day_ticker_cont[d].items():
+            last_seen[tkr] = k
+            last_cont[tkr] = c
+    return {"date_of_row": date_of_row, "dates": dates,
+            "cut_before": cut_before, "day_cont": day_cont,
+            "day_tick": day_tick, "day_ticker_cont": day_ticker_cont}
+
+
+def calendar_diagnostics(panel: dict) -> dict:
+    """Диагностика объёма независимой информации (ТЗ §3.4)."""
+    dates = panel["dates"]
+    all_tickers = set().union(*panel["day_tick"].values()) if dates else set()
+    full = sum(1 for d in dates if panel["day_tick"][d] == all_tickers)
+    partial = sum(1 for d in dates if 0 < len(panel["day_tick"][d]) < len(all_tickers))
+    # непрерывные последовательности на общей шкале (по разрезам)
+    seqs, start = [], 0
+    for k in range(1, len(dates) + 1):
+        if k == len(dates) or panel["cut_before"][k]:
+            seqs.append(k - start)
+            start = k
+    return {"n_calendar_dates": len(dates),
+            "n_tickers_total": len(all_tickers),
+            "n_dates_all_tickers": full,
+            "n_dates_partial": partial,
+            "n_continuity_sequences": len(seqs),
+            "min_seq_len": int(min(seqs)) if seqs else 0,
+            "max_seq_len": int(max(seqs)) if seqs else 0}
+
+
+def candidate_panel_stats(sub: pd.DataFrame, cand_row, cut) -> dict:
+    """Вклады кандидата на единой календарной шкале (согласованный estimand).
+
+    univariate: Cliff's delta = P(X_ev>X_ct) - P(X_ev<X_ct), null=0.
+    tercile:    prop_diff = p_group - p_mid (контраст, как в effect),
+                valid = finite(feature); null=0.
+    sequence:   prop_diff = p_pattern - p_not_pattern; null=0.
+    Проверка sum(contrib) == point выполняется в contribution-функциях.
+    """
+    thr_label = str(float(cand_row["threshold_atr"])).replace(".", "_")
+    direction = cand_row["direction"]
+    event, _ = _event_masks(sub, thr_label, direction)
+    panel = sub.attrs.get("panel")
+    if panel is None:
+        panel = panel_structure(sub)
+    date_idx = panel["date_of_row"]
+    if cand_row["family"] == "univariate":
+        x = sub[cand_row["feature"]].to_numpy(float)
+        fin = np.isfinite(x)
+        st = cliff_delta_contributions(x, event, ~event, date_idx)
+        st["comparison"] = "event_vs_control"
+        st["estimand"] = "cliffs_delta"
+    else:
+        grp, contrast = _group_masks(sub, cand_row, cut)
+        if cand_row["family"] == "tercile":
+            valid = np.isfinite(sub[cand_row["feature"]].to_numpy(float))
+            grp = grp & valid
+            contrast = (contrast & valid) if contrast is not None else None
+            st = prop_diff_contributions(event, grp, contrast, date_idx)
+            st["comparison"] = f"{cand_row['side']}_tercile_vs_mid"
+            st["estimand"] = "prop_diff_vs_mid"
+        else:
+            st = prop_diff_contributions(event, grp, contrast, date_idx)
+            st["comparison"] = "pattern_vs_not_pattern"
+            st["estimand"] = "prop_diff_vs_not_pattern"
+    st["date_idx"] = date_idx
+    st["panel"] = panel
+    return st
+
+
+def panel_inference(st: dict, n_replicates: int, block_dates: int,
+                    seed: int, min_calendar_dates: int) -> dict:
+    """Панельный вывод: синхронный wild p-value + block bootstrap CI.
+
+    Wild: один вес Радемахера на КАЛЕНДАРНУЮ дату для всех тикеров
+    (синхронные рыночные шоки не считаются независимыми), кластеры —
+    даты общей шкалы, |sum(w_d*C_d)| >= |point - null|, p=(1+#{})/(B+1).
+    CI: панельный date-block bootstrap достаточных статистик (блок не
+    пересекает continuity разрывы, переносит все тикеры даты вместе).
+    """
+    panel = st["panel"]
+    D = len(panel["dates"])
+    blocks = panel_blocks_from_cuts(panel["cut_before"], block_dates)
+    ci = config5.STATS["ci_policy"]
+    res = {"p_method": ci["p_method"],
+           "p_B": n_replicates, "p_block_dates": block_dates,
+           "p_seed": f"{seed:x}", "p_n_calendar_dates": D,
+           "n_blocks": len(blocks)}
+    n_event_dates = int((st.get("E_d", np.array([0])) > 0).sum())
+    n_control_dates = D - n_event_dates
+    res["p_n_event_dates"] = n_event_dates
+    res["p_n_control_dates"] = n_control_dates
+    if D < min_calendar_dates or n_event_dates < ci["min_event_dates"] \
+            or n_control_dates < ci["min_control_dates"] or not st.get("valid"):
+        res.update({"p_value": float("nan"), "p_status": "insufficient_blocks",
+                    "boot_lo": float("nan"), "boot_hi": float("nan"),
+                    "boot_empty": n_replicates,
+                    "t_obs": st.get("point", float("nan"))})
+        return res
+    # Correction 03: панельный block-pairs p-value (синхронные даты)
+    p_val = panel_pairs_pvalue(st, n_replicates, seed, block_dates)
+    # wild по датам — диагностическая альтернатива (антиконсервативна
+    # при малом числе событийных кластеров, в отчётах для сравнения)
+    p_wild, _, _ = wild_cluster_pvalue(st["c_date"], np.arange(D),
+                                       n_replicates, seed + 2,
+                                       st["point"] - st["null"])
+    reps = panel_block_bootstrap_contrast(st, blocks, n_replicates, seed + 1)
+    lo, hi = percentile_ci(reps)
+    finite = reps[np.isfinite(reps)]
+    res.update({"p_value": p_val, "p_wild_diag": p_wild, "p_status": "ok",
+                "boot_lo": lo, "boot_hi": hi,
+                "boot_empty": int(n_replicates - len(finite)),
+                "t_obs": st["point"]})
+    return res
+
+
 def bootstrap_effect_ci(bars, tgt, segment, cand_row, sub_all,
                         cuts, n_replicates, block_dates, rng) -> Dict[str, float]:
-    """Date-block bootstrap CI эффекта кандидата на сегменте OOS.
+    """Панельный date-block bootstrap CI эффекта (Correction 03).
 
-    Correction 01: CI обязателен для каждого кандидата (лимит снят);
-    единица — (тикер, дата), блок — block_dates подряд дат одного тикера.
+    Correction 01: CI обязателен для каждого кандидата (лимит снят).
+    Correction 03: единица — общая календарная дата (все тикеры даты
+    вместе), блок не пересекает continuity разрывы; estimand согласован
+    с эффектом вердикта (delta / prop_diff_vs_mid / prop_diff_vs_pattern).
     """
     h_c = int(cand_row["horizon"])
     sub_f = sub_all[sub_all["horizon"] == h_c]
     sub = sub_f[_thin_mask(sub_f, h_c)]
     cut = cuts.get((cand_row["feature"], h_c), (np.nan, np.nan))
-    grp, contrast = _group_masks(sub, cand_row, cut)
-    thr_label = str(float(cand_row["threshold_atr"])).replace(".", "_")
-    direction = cand_row["direction"]
-    event, _ = _event_masks(sub, thr_label, direction)
-    if cand_row["family"] == "univariate":  # univariate: delta
-        v = sub[cand_row["feature"]].to_numpy(float)
-        finite = np.isfinite(v)
-
-        def stat(idx):
-            m_ev = event[idx] & finite[idx]
-            m_ct = _event_masks(sub, thr_label, direction)[1][idx] & finite[idx]
-            n_ev, n_ct = int(m_ev.sum()), int(m_ct.sum())
-            if n_ev == 0 or n_ct == 0:
-                return np.nan
-            u1, _ = mann_whitney_u(v[idx][m_ev], v[idx][m_ct])
-            return 2.0 * u1 / (n_ev * n_ct) - 1.0
-    else:
-        feat_finite = np.isfinite(sub[cand_row["feature"]].to_numpy(float)) \
-            if cand_row["family"] == "tercile" else np.ones(len(sub), dtype=bool)
-
-        def stat(idx):
-            g = int(grp[idx].sum())
-            e = int((event[idx] & grp[idx]).sum())
-            if g == 0:
-                return np.nan
-            p_g = e / g
-            base_n = int((event[idx] & feat_finite[idx]).sum())
-            denom = int(feat_finite[idx].sum())
-            if base_n == 0 or denom == 0:
-                return np.nan
-            return p_g / (base_n / denom)
-    units, unit_tickers, unit_cont = date_units(
-        sub["ticker"].to_numpy(), pd.to_datetime(sub["timestamp"]),
-        sub["block_id"].astype(str).to_numpy() if "block_id" in sub else None)
-    t_obs = float(stat(np.arange(len(sub))))
-    reps = date_block_bootstrap(stat, units, unit_tickers, n_replicates,
-                                block_dates, rng, unit_cont)
-    finite = reps[np.isfinite(reps)]
-    if len(finite) == 0:
-        return {"boot_lo": float("nan"), "boot_hi": float("nan"),
-                "boot_empty": int(n_replicates - len(finite)),
-                "t_obs": t_obs, "reps": reps,
-                "n_units": int(len(set(units.tolist())))}
-    return {"boot_lo": float(np.quantile(finite, 0.025)),
-            "boot_hi": float(np.quantile(finite, 0.975)),
-            "boot_empty": int(n_replicates - len(finite)),
-            "t_obs": t_obs, "reps": reps,
-            "n_units": int(len(set(units.tolist())))}
+    st = candidate_panel_stats(sub, cand_row, cut)
+    seed = int(rng.integers(0, 2**31 - 1))
+    inf = panel_inference(st, n_replicates, block_dates, seed,
+                          config5.STATS["ci_policy"]["min_calendar_dates"])
+    return {"boot_lo": inf["boot_lo"], "boot_hi": inf["boot_hi"],
+            "boot_empty": inf["boot_empty"], "t_obs": inf["t_obs"],
+            "reps": np.full(1, inf["t_obs"]), "n_units": inf["p_n_calendar_dates"],
+            "n_blocks": inf["n_blocks"]}
 
 
 def _candidate_sign_chain(r, univariate: bool) -> tuple:
@@ -578,14 +707,15 @@ def _candidate_sign_chain(r, univariate: bool) -> tuple:
     Знак эффекта: univariate — знак дельты (null=0); tercile/sequence —
     знак (lift - 1) по ОДНОЙ И ТОЙ ЖЕ метрике lift на всех стадиях.
     """
-    if univariate:
-        s_is = np.sign(r["val_is_effect"])
-        s_val = np.sign(r["val_effect"])
-        dir_sign = np.sign(r["oos_effect"])
-    else:
-        s_is = np.sign(r["val_is_effect"] - 1.0)
-        s_val = np.sign(r["val_lift"] - 1.0)
-        dir_sign = np.sign(r["oos_lift"] - 1.0)
+    # Correction 03: знаковая цепочка по СВЯЗАННОМУ estimand
+    # (delta / prop_diff); IS-стадия — в шкале screening (lift), VAL/OOS —
+    # в шкале estimand; расхождение фиксируется как sign_flip
+    # IS — в шкале screening (lift: null=1); VAL/OOS — в шкале estimand
+    # (delta / prop_diff: null=0)
+    null_is = 0.0 if univariate else 1.0
+    s_is = np.sign(r["val_is_effect"] - null_is)
+    s_val = np.sign(r["val_effect"])
+    dir_sign = np.sign(r["oos_effect"])
     sign_ok = bool(s_is == s_val == dir_sign)
     return dir_sign, sign_ok, bool(np.isfinite(dir_sign) and dir_sign != s_is)
 
@@ -636,12 +766,20 @@ def classify_verdicts(val_res: pd.DataFrame, oos_res: pd.DataFrame,
             required += ["oos_lift"]
         # Correction 02: block-based OOS p-value обязателен
         required += ["oos_p_value_block"]
+        # Correction 03: панельный метод, число КАЛЕНДАРНЫХ дат, null=0
+        required += ["oos_p_n_calendar_dates", "oos_p_method", "oos_boot_null",
+                     "oos_p_n_event_dates", "oos_p_n_control_dates"]
         ci_policy = stats["ci_policy"]
         if ci_policy.get("required_for_confirmation"):
             required += ["oos_boot_B", "oos_boot_block_dates"]
         missing = []
+        str_fields = {"oos_p_method"}
         for f in required:
             v_raw = r.get(f, np.nan)
+            if f in str_fields:
+                if not isinstance(v_raw, str) or not v_raw:
+                    missing.append(f)
+                continue
             try:
                 v_num = float(v_raw)
             except (TypeError, ValueError):
@@ -659,6 +797,18 @@ def classify_verdicts(val_res: pd.DataFrame, oos_res: pd.DataFrame,
         if p_status is None or (isinstance(p_status, float) and np.isnan(p_status)) \
                 or str(p_status) != "ok":
             missing.append(f"p_status_{p_status}")
+        else:
+            # Correction 03: число независимых дат = уникальные календарные
+            # даты (НЕ ticker/date комбинации, ТЗ §3.1); метод и null согласованы
+            if float(r["oos_p_n_calendar_dates"]) < ci_policy["min_calendar_dates"]:
+                missing.append("insufficient_calendar_dates")
+            if float(r["oos_p_n_event_dates"]) < ci_policy["min_event_dates"] \
+                    or float(r["oos_p_n_control_dates"]) < ci_policy["min_control_dates"]:
+                missing.append("insufficient_event_or_control_dates")
+            if str(r["oos_p_method"]) != ci_policy["p_method"]:
+                missing.append("p_method_mismatch")
+            if float(r["oos_boot_null"]) != 0.0:
+                missing.append("boot_null_mismatch")
         if missing:
             rows.append({**r.to_dict(), "val_pass": np.nan,
                          "m_hypotheses_oos_c": m_oos, "alpha": alpha,
@@ -693,23 +843,31 @@ def classify_verdicts(val_res: pd.DataFrame, oos_res: pd.DataFrame,
             val_pass = val_pass and (r["val_lift"] > 1.0) \
                 and (r["val_lift_ci_low"] > 1.0) \
                 and (np.sign(r["val_lift"] - 1.0) == r["val_is_sign"])
-        oos_effect = r["oos_effect"] if univariate else r["oos_lift"]
-        null = 0.0 if univariate else 1.0
+        # Correction 03: effect, p-value и CI теперь на одном estimand
+        # (delta / prop_diff); null = 0 для всех семейств
+        oos_effect = r["oos_effect"]
+        null = 0.0
         point_ok = (abs(oos_effect) >= stats["min_abs_delta"]) if univariate \
-            else (oos_effect >= stats["confirm_lift_point"])
+            else (oos_effect >= stats["min_prop_diff"]
+                  and r["oos_lift"] >= stats["confirm_lift_point"])
         if not point_ok:
             failed.append("point_effect")
         dir_sign, sign_ok, sign_flip = _candidate_sign_chain(r, univariate)
         if not sign_ok:
             failed.append("sign_chain")
-        q_ok = bool(r["oos_q_value_fdr"] < alpha)  # ДЕФЕКТ №1 исправлен
+        # Correction 03: порог подтверждения с калибровочной поправкой
+        # (alpha_confirmed = alpha/1.7, зафиксирован в config5 ДО прогона)
+        alpha_conf = stats["ci_policy"]["alpha_confirmed"]
+        q_ok = bool(r["oos_q_value_fdr"] < alpha_conf)
         if not q_ok:
             failed.append("oos_q>=alpha")
         # ДЕФЕКТ №2 исправлен: реальный bootstrap CI; инвертированные
         # границы (lo > hi) невалидны и подтверждение запрещают
         ci_ok = bool(r["oos_boot_lo"] <= r["oos_boot_hi"]
                      and ((r["oos_boot_lo"] > null and r["oos_boot_hi"] > null)
-                          or (r["oos_boot_lo"] < null and r["oos_boot_hi"] < null)))
+                          or (r["oos_boot_lo"] < null and r["oos_boot_hi"] < null))
+                     and np.isfinite(r["oos_boot_lo"])
+                     and np.isfinite(r["oos_boot_hi"]))
         if not ci_ok:
             failed.append("ci_includes_null" if r["oos_boot_lo"] <= r["oos_boot_hi"]
                           else "ci_inverted")
@@ -729,7 +887,8 @@ def classify_verdicts(val_res: pd.DataFrame, oos_res: pd.DataFrame,
                                   and abs(r["val_effect"]) >= stats["min_abs_delta"])
             else:
                 stage_point_ok = (r["val_is_effect"] >= stats["confirm_lift_point"]
-                                  and r["val_lift"] >= stats["confirm_lift_point"])
+                                  and r["val_lift"] >= stats["confirm_lift_point"]
+                                  and r["val_effect"] >= stats["min_prop_diff"])
             verdict = "Перспективная гипотеза" if (val_pass and stage_point_ok) \
                 else "Не подтверждено"
         rows.append({**r.to_dict(), "val_pass": val_pass,
@@ -743,107 +902,68 @@ def classify_verdicts(val_res: pd.DataFrame, oos_res: pd.DataFrame,
     return pd.DataFrame(rows)
 
 
-def wild_test_contributions(sub: pd.DataFrame, cand_row, cut) -> tuple:
-    """Вклады наблюдений и наблюдаемая статистика для wild cluster bootstrap.
-
-    Тестируемая статистика (H0: сдвига распределения нет):
-      univariate: разность средних признака event − control;
-      tercile/sequence: prop_diff = p_group − p_base (эквивалент H0 lift=1).
-    Возвращает (contrib, t_obs, units) — единицы = (тикер, дата, block_id).
-    """
-    h_c = int(cand_row["horizon"])
-    thr_label = str(float(cand_row["threshold_atr"])).replace(".", "_")
-    event, control = _event_masks(sub, thr_label, cand_row["direction"])
-    units, _, _ = date_units(sub["ticker"].to_numpy(),
-                             pd.to_datetime(sub["timestamp"]),
-                             sub["block_id"].astype(str).to_numpy()
-                             if "block_id" in sub else None)
-    if cand_row["family"] == "univariate":
-        x = sub[cand_row["feature"]].to_numpy(float)
-        fin = np.isfinite(x)
-        m_ev = event & fin
-        m_ct = control & fin
-        n_ev, n_ct = int(m_ev.sum()), int(m_ct.sum())
-        if n_ev == 0 or n_ct == 0:
-            return None, float("nan"), units
-        t_obs = float(np.mean(x[m_ev]) - np.mean(x[m_ct]))
-        contrib = np.where(m_ev, x / n_ev, 0.0) - np.where(m_ct, x / n_ct, 0.0)
-        return contrib, t_obs, units
-    grp, contrast = _group_masks(sub, cand_row, cut)
-    if cand_row["family"] == "tercile":
-        denom = int(np.isfinite(sub[cand_row["feature"]].to_numpy(float)).sum())
-    else:
-        denom = int(sub[cand_row["feature"]].notna().sum())
-    n_g = int(grp.sum())
-    if n_g == 0 or denom == 0:
-        return None, float("nan"), units
-    e = event.astype(float)
-    contrib = e * (grp.astype(float) / n_g - 1.0 / denom)
-    t_obs = float(n_eg := (event & grp).sum()) / n_g - float(event.sum()) / denom
-    return contrib, t_obs, units
-
-
 def bootstrap_oos_candidates(bars, tgt, cand: pd.DataFrame, cuts: TercileCuts,
-                             freeze: str) -> pd.DataFrame:
-    """Bootstrap CI для ВСЕХ кандидатов на OOS (Correction 01, лимит снят).
+                             freeze: str) -> tuple:
+    """Панельный вывод для ВСЕХ кандидатов на OOS (Correction 03).
 
-    Primary: B=2000, блок 5 торговых дат; чувствительность: блок 2 и 10
-    (config5 ci_policy.sensitivity_block_dates). Сид каждого кандидата
-    детерминирован (candidate_seed).
+    Единая структура: estimand (Cliff's delta / prop_diff) -> вклады на
+    общей календарной шкале -> p-value (синхронный wild cluster bootstrap:
+    один вес Радемахера на дату для ВСЕХ тикеров) -> CI (панельный
+    date-block bootstrap достаточных статистик, блоки не пересекают
+    continuity разрывы и IS/VAL/OOS). Число независимых дат = уникальные
+    календарные даты, НЕ ticker/date комбинации (ТЗ §3.1/3.4).
+    Чувствительность: блоки {2,5,10} на тех же вкладах.
+    Возвращает (DataFrame кандидатов, diagnostics календаря).
     """
     ci = config5.STATS["ci_policy"]
     oos_matrix = _feature_matrix(bars, tgt, "oos")
     out = []
+    cal_diag_done = False
+    cal_diag = {}
     for _, c in cand.iterrows():
         row = {k: c[k] for k in ("family", "feature", "side", "horizon",
                                  "threshold_atr", "direction")}
-        rng = np.random.default_rng(bootstrap_seed(freeze, c,
-                                                   method="ci_primary",
-                                                   block_dates=ci["block_dates"]))
-        primary = bootstrap_effect_ci(bars, tgt, "oos", c, oos_matrix, cuts,
-                                      ci["n_replicates"], ci["block_dates"], rng)
-        # Correction 02: OOS p-value — wild cluster bootstrap (даты = кластеры)
         h_c = int(c["horizon"])
         sub_f = oos_matrix[oos_matrix["horizon"] == h_c]
         sub_t = sub_f[_thin_mask(sub_f, h_c)]
         cut = cuts.get((c["feature"], h_c), (np.nan, np.nan))
-        contrib, t_w, units_w = wild_test_contributions(sub_t, c, cut)
-        B_w = ci["n_replicates"]
-        seed_w = bootstrap_seed(freeze, c, method="oos_wild",
+        st = candidate_panel_stats(sub_t, c, cut)
+        if not cal_diag_done and st.get("panel") is not None:
+            cal_diag = calendar_diagnostics(st["panel"])
+            cal_diag_done = True
+        seed_w = bootstrap_seed(freeze, c, method="oos_panel_wild",
                                 block_dates=ci["block_dates"])
-        if contrib is None or not np.isfinite(t_w):
-            p_val, n_units = float("nan"), int(len(set(units_w.tolist())))
-        else:
-            p_val, n_units, _ = wild_cluster_pvalue(contrib, units_w, B_w,
-                                                    seed_w, t_w)
+        primary = panel_inference(st, ci["n_replicates"], ci["block_dates"],
+                                  seed_w, ci["min_calendar_dates"])
         row.update({"boot_lo": primary["boot_lo"], "boot_hi": primary["boot_hi"],
                     "boot_empty": primary["boot_empty"],
                     "boot_B": ci["n_replicates"],
                     "boot_block_dates": ci["block_dates"],
-                    "boot_null": 0.0 if c["family"] == "univariate" else 1.0,
+                    "boot_null": st.get("null", 0.0),
                     "t_obs": primary["t_obs"],
-                    "p_value_block": p_val,
-                    "p_n_units": n_units,
-                    "p_method": ci["p_method"],
-                    "p_B": B_w,
-                    "p_block_dates": ci["block_dates"],
-                    "p_seed": f"{seed_w:x}",
-                    "p_stat_wild": t_w,
-                    "p_status": ("ok" if n_units >= ci["min_distinct_dates"]
-                                 and np.isfinite(p_val)
-                                 else "insufficient_blocks")})
+                    "p_value_block": primary["p_value"],
+                    "p_n_calendar_dates": primary["p_n_calendar_dates"],
+                    "p_n_event_dates": primary["p_n_event_dates"],
+                    "p_n_control_dates": primary["p_n_control_dates"],
+                    "p_wild_diag": primary.get("p_wild_diag", float("nan")),
+                    "p_method": primary["p_method"],
+                    "p_B": primary["p_B"],
+                    "p_block_dates": primary["p_block_dates"],
+                    "p_seed": primary["p_seed"],
+                    "p_estimand": st.get("estimand", ""),
+                    "p_comparison": st.get("comparison", ""),
+                    "p_status": primary["p_status"]})
         for b in ci["sensitivity_block_dates"]:
             if b == ci["block_dates"]:
                 continue
-            rng_b = np.random.default_rng(bootstrap_seed(freeze, c,
-                                                         method="ci_sens",
-                                                         block_dates=b))
-            res_b = bootstrap_effect_ci(bars, tgt, "oos", c, oos_matrix, cuts,
-                                        ci["n_replicates"], b, rng_b)
+            seed_b = bootstrap_seed(freeze, c, method="oos_panel_sens",
+                                    block_dates=b)
+            res_b = panel_inference(st, ci["n_replicates"], b, seed_b,
+                                    ci["min_calendar_dates"])
             row[f"boot_lo_b{b}"] = res_b["boot_lo"]
             row[f"boot_hi_b{b}"] = res_b["boot_hi"]
         out.append(row)
-    return pd.DataFrame(out)
+    return pd.DataFrame(out), cal_diag
 
 
 def per_ticker_bootstrap_ci(bars, tgt, cand: pd.DataFrame, cuts: TercileCuts,

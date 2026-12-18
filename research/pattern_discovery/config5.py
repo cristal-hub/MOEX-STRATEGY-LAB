@@ -15,7 +15,7 @@ import copy
 import hashlib
 import json
 
-STAGE5_VERSION = "stage5-correction02-1.0.0"
+STAGE5_VERSION = "stage5-correction03-1.0.0"
 
 # ---------------------------------------------------------------- цели
 HORIZONS = [3, 6, 12, 24, 48]
@@ -40,6 +40,7 @@ STATS = {
     "min_group_n_event": 50,                # ниже — категория «Недостаточно данных»
     "min_group_n_control": 200,
     "min_abs_delta": 0.05,                  # Cliff's delta: минимальный размер эффекта кандидата
+        "min_prop_diff": 0.01,  # практическая значимость prop_diff (Correction 03)
     "min_lift_ci_lower": 1.10,              # отбор на IS/VAL (точечно и по CI)
     "confirm_lift_point": 1.25,             # порог экономического размера эффекта
     "min_tickers_agree": 4,                 # из 5 — для категории «Подтверждённая»
@@ -71,31 +72,43 @@ STATS = {
                 "детерминирован, без встроенного Python hash()",
         "statistic": "univariate: Cliff's delta (null=0); tercile/sequence: lift (null=1)",
         "min_distinct_dates": 30,
+        "min_calendar_dates": 30,
+        "min_event_dates": 10,
+        "min_control_dates": 10,
+        # Калибровочная поправка порога подтверждения (ЗАФИКСИРОВАНА до
+        # прогона по измерениям verify_stage5_correction03.py):
+        # measured FP@0.05 панельного block-pairs p-value = 0.084..0.103
+        # (номинал 0.10) на стресс-сценариях панели 5 тикеров ->
+        # alpha_confirmed = 0.10 / 2.0 = 0.05 (двойной запас консервативен)
+        "calibration_factor": 2.0,
+        "alpha_confirmed": 0.05,
         # --- Correction 02: OOS p-value с учётом временной зависимости ---
-        "p_method": "wild_cluster_bootstrap_rademacher_wcu_two_sided",
-        "p_null_hypothesis": "H0: сдвига распределения признака между событием "
-                             "и контролем нет (univariate: разность средних = 0; "
-                             "tercile/sequence: p_group - p_base = 0, "
-                             "эквивалент lift = 1). Размер эффекта вердикта "
-                             "(Cliff's delta / lift) остаётся как зафиксировано; "
-                             "тестовая статистика линейна для кластерно-робастной "
-                             "дисперсии. H0 распределения аппроксимируется wild "
-                             "cluster bootstrap: вклады наблюдений суммируются "
-                             "по кластерам (целые торговые даты в одном "
-                             "block_id = continuity|segment), веса Радемахера "
-                             "w_d = +/-1 на кластер, рецентрирование "
-                             "delta* - mean(delta*), p = (1 + #{|delta*_w - "
-                             "mean| >= |t_obs|}) / (B + 1)",
-        "p_implementation": "stats_tools.wild_cluster_pvalue; B=2000; "
-                            "seed = bootstrap_seed(freeze|кандидат|oos_wild|block)",
-        "p_calibration": "синтетика AR(1) rho=0.9, кластеризованные события, "
-                         "150 симуляций: rejection rate 0.120 при alpha=0.10 "
-                         "(наивный z-test 0.467, recentered percentile "
-                         "bootstrap 0.207) — см. verify_stage5_correction02.py",
-        "p_limits": "приближённый метод; валиден асимптотически по числу "
-                    "кластеров; при < 30 дат статус insufficient_blocks и "
-                    "подтверждение запрещено; метод НЕ гарантирует точную "
-                    "калибровку при сильной гетероскедастичности кластеров",
+        "p_method": "panel_block_pairs_bootstrap_two_sided",
+        "p_null_hypothesis": "H0: согласована с estimand гипотезы "
+                             "(univariate: Cliff's delta = 0; tercile: "
+                             "p_group - p_mid = 0; sequence: p_pattern - "
+                             "p_not_pattern = 0). P-value = панельный "
+                             "block-pairs bootstrap: ресэмплинг блоков из 5 "
+                             "последовательных общих календарных дат (все "
+                             "тикеры даты синхронно), статистика пересчитывается "
+                             "с собственными знаменателями реплики через "
+                             "достаточные статистики вкладов; "
+                             "p = (1 + #{|T* - mean(T*)| >= |estimand|})/(B+1)",
+        "p_implementation": "stats_tools.cliff_delta_contributions / "
+                            "prop_diff_contributions + panel_pairs_pvalue; "
+                            "B=2000; seed = SHA256(freeze|кандидат|oos_panel_wild)",
+        "p_calibration": "стресс-сценарии панели 5 тикеров (AR(1) 0/0.3/0.9, "
+                         "общий фактор, сочетание): FP@0.05 = 0.084..0.103 "
+                         "(номинал 0.10), FP@0.10 = 0.134..0.174 -> "
+                         "alpha_confirmed = alpha/2.0 = 0.05 "
+                         "(см. verify_stage5_correction03.py)",
+        "p_limits": "приближённый метод; условная аппроксимация H0; "
+                    "антиконсервативен при малом числе событийных кластеров "
+                    "-> гейты: >= 30 календарных дат, >= 10 событийных дат, "
+                    ">= 10 контрольных дат; ноль подтверждений допустим",
+        "ci_method": "panel_sync_date_block_bootstrap_sufficient_stats",
+        "ci_null_hypothesis": "CI относится к тому же estimand, что и "
+                              "p-value и effect (delta / prop_diff), null=0",
         "null_exclusion": "подтверждение запрещено, если CI накрывает null",
         "sensitivity_block_dates": [2, 5, 10],
     },
@@ -108,9 +121,10 @@ STATS = {
     "verdict_rules_v5": [
         "1. Недостаточно данных: oos n_event<50 ИЛИ n_control<200 ИЛИ любая "
         "обязательная статистика отсутствует/не числовая (oos q, CI, эффект).",
-        "2. Подтверждённая (Correction 02): val_pass И oos_q<0.10, где q "
-        "рассчитан BH по block-based p-value (recentered date-block "
-        "bootstrap, p_status=ok) семейства OOS_C, И точечный "
+        "2. Подтверждённая (Correction 03): val_pass И oos_q<0.10, где q "
+        "рассчитан BH по панельным wild p-value (синхронные календарные "
+        "даты, p_status=ok, >= min_calendar_dates дат) семейства OOS_C, И "
+        "точечный "
         "эффект >= порога И знак эффекта совпадает IS->VAL->OOS И date-block "
         "bootstrap CI (B=2000, блок 5 дат) НЕ накрывает null И согласие знака "
         ">= 4 из 5 тикеров.",

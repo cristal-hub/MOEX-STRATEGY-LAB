@@ -85,9 +85,10 @@ def _oos_row(**over):
            "q_value_fdr": 0.03, "lift": 1.4, "effect": 0.4,
            "lift_ci_low": 1.05, "wilson_low": 1.05,
            "boot_lo": 1.05, "boot_hi": 1.6, "boot_B": 2000,
-           "boot_block_dates": 5, "boot_null": 1.0,
+           "boot_block_dates": 5, "boot_null": 0.0,
            "p_value_block": 0.03, "p_status": "ok",
-           "p_method": "recentered_date_block_bootstrap_two_sided",
+           "p_method": "panel_block_pairs_bootstrap_two_sided",
+                             "p_n_calendar_dates": 90, "p_n_event_dates": 15, "p_n_control_dates": 75,
            "tickers_agree": 5, "n_event": 80, "n_control": 500}
     row.update(over)
     return row
@@ -163,19 +164,21 @@ class TestConfidenceIntervals:
                              "n_event": 80, "n_control": 500, "effect": -0.06,
                              "boot_lo": -0.12, "boot_hi": -0.02, "boot_B": 2000,
                              "boot_block_dates": 5, "boot_null": 0.0,
-                             "p_value_block": 0.03, "p_status": "ok",
+                             "p_value_block": 0.03, "p_status": "ok", "p_n_calendar_dates": 90, "p_n_event_dates": 15, "p_n_control_dates": 75, "p_n_event_dates": 15, "p_n_control_dates": 75,
+                  "p_method": "panel_block_pairs_bootstrap_two_sided",
                              "tickers_agree": 5}])
         v = classify_verdicts(val, oos, pd.DataFrame(), "deadbeef")
         assert v["oos_ci_ok"].iloc[0] == True  # noqa: E712
         assert v["verdict"].iloc[0] == "Подтверждённая"
 
     def test_ci_includes_null_cannot_confirm(self):
-        v = _classify(oos_over={"boot_lo": 0.9, "boot_hi": 1.6})
+        # Correction 03: CI в шкале prop_diff, null=0
+        v = _classify(oos_over={"boot_lo": -0.05, "boot_hi": 0.35})
         assert v["verdict"].iloc[0] != "Подтверждённая"
         assert "ci_includes_null" in v["failed_criteria"].iloc[0]
 
     def test_ci_boundary_equals_null_cannot_confirm(self):
-        v = _classify(oos_over={"boot_lo": 1.0, "boot_hi": 1.6})
+        v = _classify(oos_over={"boot_lo": 0.0, "boot_hi": 0.35})
         assert v["verdict"].iloc[0] != "Подтверждённая"
 
     def test_missing_ci_rejects(self):
@@ -212,7 +215,8 @@ class TestConfidenceIntervals:
                              "n_event": 80, "n_control": 500, "effect": 0.06,
                              "boot_lo": 0.01, "boot_hi": 0.12, "boot_B": 2000,
                              "boot_block_dates": 5, "boot_null": 0.0,
-                             "p_value_block": 0.04, "p_status": "ok",
+                             "p_value_block": 0.04, "p_status": "ok", "p_n_calendar_dates": 90, "p_n_event_dates": 15, "p_n_control_dates": 75, "p_n_event_dates": 15, "p_n_control_dates": 75,
+                  "p_method": "panel_block_pairs_bootstrap_two_sided",
                              "tickers_agree": 5}])
         v = classify_verdicts(val, oos, pd.DataFrame(), "deadbeef")
         assert v["verdict"].iloc[0] == "Подтверждённая"
