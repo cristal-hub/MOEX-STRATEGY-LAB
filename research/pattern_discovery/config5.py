@@ -15,7 +15,7 @@ import copy
 import hashlib
 import json
 
-STAGE5_VERSION = "stage5-correction04-1.0.0"
+STAGE5_VERSION = "stage5-correction05-1.0.0"
 
 # ---------------------------------------------------------------- цели
 HORIZONS = [3, 6, 12, 24, 48]

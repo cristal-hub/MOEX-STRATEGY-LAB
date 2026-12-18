@@ -22,11 +22,14 @@ import numpy as np
 import pandas as pd
 
 from research.pattern_discovery import config5
-from research.pattern_discovery.stats_tools import bh_strict
+from research.pattern_discovery.stats_tools import (benjamini_yekutieli,
+                                                   bh_strict)
 from research.pattern_discovery.analysis import (
     ScreenResult, bootstrap_oos_candidates, classify_verdicts,
     evaluate_candidate, per_ticker_bootstrap_ci, screen_sequence,
-    screen_tercile, screen_univariate, select_candidates)
+    screen_tercile, screen_univariate, select_candidates,
+                                                   per_ticker_aggregates,
+                                                   validate_stage5_inputs)
 from research.pattern_discovery.frame import Stage5Error, build_frames
 from research.pattern_discovery.reporting5 import (run_manifest, sha256_file,
                                                    write_csv,
@@ -79,6 +82,8 @@ def main(argv=None) -> int:
 
     print("Stage 5: загрузка данных (конвейер Stage 1/2, read-only)...")
     frame = build_frames(args.config_dir, args.data_dir)
+    # Correction 05 (ТЗ §7): fail-closed аудит входных данных ДО расчётов
+    quality = validate_stage5_inputs(frame.bars, frame.period)
     tickers = sorted(frame.bars)
     if args.ticker:
         requested = sorted(set(t.upper() for t in args.ticker))
@@ -139,7 +144,7 @@ def main(argv=None) -> int:
     freeze = config5.freeze_sha()
     boot_df = pd.DataFrame()
     if len(survivors) and len(oos_res):
-        print("Stage 5 Correction 04: панельная синхронная машина — CI + p-value "
+        print("Stage 5 Correction 05: панельная синхронная машина — permutation p-value + block bootstrap CI "
               "(B=2000, календарные даты, синхронные тикеры)...")
         boot_df, cal_diag = bootstrap_oos_candidates(frame.bars, tgt,
                                                      survivors_eval, cuts,
@@ -150,16 +155,25 @@ def main(argv=None) -> int:
                   "boot_block_dates", "boot_null", "t_obs", "p_value_block",
                   "p_n_calendar_dates", "p_n_event_dates",
                   "p_n_control_dates", "p_n_both_dates",
-                  "p_n_neither_dates", "p_method", "p_B",
+                  "p_n_neither_dates", "p_n_permutation_units",
+                  "n_mask_event", "n_mask_control", "n_mask_excluded",
+                  "n_mask_excluded_invalid", "n_mask_neutral_invalid",
+                  "n_mask_event_invalid", "n_mask_total",
+                  "n_blocks_primary", "n_blocks_b2", "n_blocks_b5",
+                  "n_blocks_b10", "p_method", "p_B",
                   "p_block_dates", "p_seed", "p_estimand", "p_comparison",
                   "p_wild_diag", "p_status"]
         oos_res = oos_res.merge(boot_df[key_cols + p_cols],
                                 on=key_cols, how="left")
-        # Correction 02: BH/FDR семейства OOS_C по BLOCK-BASED p-values.
-        # Имя колонки сохраняем q_value_fdr: classify_verdicts добавляет
-        # префикс oos_ и вердикт читает oos_q_value_fdr (теперь блоковый).
+        # Correction 05, ТЗ §3: ОСНОВНОЙ метод FDR — BY (контроль при
+        # произвольной зависимости; семейство OOS_C содержит общие события,
+        # пересекающиеся горизонты, up/down пары, коррелирующие признаки —
+        # условия PRDS для BH не гарантируются). BH (strict) сохраняется
+        # для сравнения. Подтверждение — по q_by (строже).
+        # Имя колонки q_value_fdr сохраняем: classify_verdicts читает oos_.
         oos_res["q_value_fdr_naive"] = oos_res["q_value_fdr"]
-        oos_res["q_value_fdr"] = bh_strict(
+        oos_res["q_value_bh"] = bh_strict(oos_res["p_value_block"].tolist())
+        oos_res["q_value_fdr"] = benjamini_yekutieli(
             oos_res["p_value_block"].tolist())
         verdicts = classify_verdicts(val_res, oos_res, pt_oos, freeze)
     else:
@@ -174,6 +188,16 @@ def main(argv=None) -> int:
             print(f"  per-ticker bootstrap CI для {len(finalists)} финалистов...")
             pt_boot = per_ticker_bootstrap_ci(frame.bars, tgt, finalists,
                                               cuts, freeze)
+    # Correction 05 (ТЗ §6): межтикерный аудит — panel effect /
+    # cross-ticker consistency / universality (не взаимозаменяемы)
+    pt_agg = pd.DataFrame()
+    if len(pt_boot):
+        pt_agg = per_ticker_aggregates(pt_boot)
+        key_cols = ["family", "feature", "side", "horizon",
+                    "threshold_atr", "direction"]
+        verdicts = verdicts.merge(pt_agg, on=key_cols, how="left")
+        for col in ("pt_n_pos", "pt_n_neg", "pt_n_significant"):
+            verdicts[col] = verdicts[col].fillna(-1).astype(int)
 
     # ---- запись результатов
     input_hashes = {}
@@ -285,6 +309,7 @@ def main(argv=None) -> int:
                        "hypothesis_families": config5.STATS["hypothesis_families"]},
                       out_dir / "pipeline_reports.json")
     elapsed = time.time() - started
+    quality.to_csv(out_dir / "data_quality_report.csv", index=False)
     write_json_strict(run_manifest(out_dir, snapshot_id, snap, freeze, input_hashes,
                                    elapsed, _peak_mem_mb(), len(tickers), n_bars,
                                    int(meta["n_observations"])),

@@ -7,6 +7,7 @@ IS; кандидаты отбираются ТОЛЬКО на IS; VAL подтв
 """
 from __future__ import annotations
 
+from .frame import Stage5Error
 import json
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
@@ -15,11 +16,13 @@ import numpy as np
 import pandas as pd
 
 from . import config5
-from .stats_tools import (benjamini_hochberg, cliff_delta_contributions,
+from .stats_tools import (benjamini_hochberg, benjamini_yekutieli,
+                          cliff_delta_contributions,
                           date_block_bootstrap, date_units, lift_ci_katz,
                           mann_whitney_u, panel_block_bootstrap_contrast,
                           panel_blocks_from_cuts, panel_pairs_pvalue,
-                          percentile_ci, prop_diff_contributions,
+                          panel_permutation_pvalue, percentile_ci,
+                          prop_diff_contributions,
                           recentered_block_pvalue, two_prop_z,
                           wild_cluster_pvalue, wilson_ci)
 
@@ -516,16 +519,25 @@ def bootstrap_seed(freeze: str, cand_row, ticker: str = "",
 
 
 def panel_structure(sub: pd.DataFrame) -> dict:
-    """Общая календарная структура панели (Correction 03, ТЗ §3.3).
+    """Календарная структура панели (Correction 05, ТЗ §1.1).
 
-    Единица синхронизации — общая торговая дата (union дат всех тикеров
-    после фильтров Stage 2), не комбинация ticker/date. Отсутствующий
-    тикер на дате остаётся отсутствием данных, не нулём. Разрез перед
-    датой k: хотя бы один тикер присутствует на обеих соседних датах с
-    РАЗНЫМ continuity_id (block_id без segment-части) — блок не может
-    пересечь разрыв непрерывности любого тикера.
-    Возвращает: date_of_row (индекс даты каждой строки), dates, cut_before,
-    дата -> множество (тикер, continuity), дата -> множество тикеров.
+    МУЛЬТИ-СЕГМЕНТНОСТЬ: на каждую дату для каждого тикера сохраняется
+    ВСЁ множество continuity-сегментов (frozenset) — несколько сегментов
+    одного тикера в одной торговой дате не перезаписывают друг друга
+    (в Correction 04 словарь ticker->id терял эту информацию).
+
+    Явные правила разреза перед датой k (каждый разрез получает причину):
+      gap              — общий тикер вернулся после пропуска шкальных дат;
+      no_common_ticker — на соседних датах нет ни одного общего тикера;
+      segment_mismatch — общий тикер присутствует на обеих датах
+                         непрерывно (без пропуска), но его множества
+                         continuity-сегментов НЕ пересекаются: объединять
+                         несовместимые последовательности запрещено.
+    Стыковка соседних дат возможна, только если существует общий тикер,
+    чьё множество сегментов пересекается на обеих датах ("continuous").
+    Возвращает date_of_row, dates, cut_before, cut_reasons,
+    day_ticker_segments (мульти), day_tick, day_cont, segment_change
+    счётчики для диагностики.
     """
     ts = pd.to_datetime(sub["timestamp"])
     day = ts.dt.strftime("%Y-%m-%d")
@@ -543,37 +555,56 @@ def panel_structure(sub: pd.DataFrame) -> dict:
     for d, tkr, c in zip(day.to_numpy(), tk.to_numpy(), cont.to_numpy()):
         day_cont.setdefault(d, set()).add(c)
         day_tick.setdefault(d, set()).add(tkr)
-    # (тикер, continuity) на каждую дату
-    day_ticker_cont: Dict[str, Dict[str, str]] = {}
+    # Correction 05: мульти-сегментные множества (без потери информации)
+    day_ticker_segments: Dict[str, Dict[str, frozenset]] = {}
     for d, tkr, c in zip(day.to_numpy(), tk.to_numpy(), cont.to_numpy()):
-        day_ticker_cont.setdefault(d, {})[tkr] = c
+        per = day_ticker_segments.setdefault(d, {})
+        per[tkr] = frozenset(per.get(tkr, frozenset()) | {c})
     cut_before = np.zeros(len(dates), dtype=bool)
-    last_seen: Dict[str, int] = {}   # тикер -> индекс последней даты присутствия
-    last_cont: Dict[str, str] = {}   # тикер -> continuity на последней дате
+    cut_reasons = [""] * len(dates)
+    last_seen: Dict[str, int] = {}
     for k, d in enumerate(dates):
         if k == 0:
-            for tkr, c in day_ticker_cont[d].items():
+            for tkr in day_ticker_segments[d]:
                 last_seen[tkr] = k
-                last_cont[tkr] = c
             continue
-        # Correction 03, ТЗ §3.3/3.5: разрывом непрерывности считается
-        # пропущенная шкальная дата (gap) или полное отсутствие общих
-        # тикеров на соседних датах. Смена per-day session continuity_id
-        # при непрерывном присутствии тикера НЕ разрыв (данные непрерывны
-        # день за днём; иначе блоки из 5 торговых дат невозможны в принципе
-        # — и Correction 01 их требовала).
-        pair_ok = bool(set(day_ticker_cont[d]) & set(day_ticker_cont[dates[k - 1]]))
-        gap_cut = False   # какой-то тикер вернулся после пропуска шкальной даты
-        for tkr, c in day_ticker_cont[d].items():
-            if tkr in last_seen and last_seen[tkr] < k - 1:
-                gap_cut = True  # разрыв непрерывности тикера внутри блока
-        cut_before[k] = bool(gap_cut or not pair_ok)
-        for tkr, c in day_ticker_cont[d].items():
+        prev = day_ticker_segments[dates[k - 1]]
+        curr = day_ticker_segments[d]
+        common = set(prev) & set(curr)
+        reason = ""
+        if not common:
+            reason = "no_common_ticker"
+        else:
+            # gap: возврат ЛЮБОГО тикера текущей даты после пропуска
+            # шкальных дат (проверка по curr, не по common: тикер может
+            # отсутствовать на дате k-1)
+            for tkr in set(curr):
+                if last_seen.get(tkr, k) < k - 1:
+                    reason = "gap"
+                    break
+            if not reason:
+                # Correction 05, ТЗ §1.1: стыковка пары дат по тикеру:
+                #  CONTINUOUS  — множества сегментов пересекаются
+                #               (multi-day chain);
+                #  DAY_BOUNDARY — ровно один сегмент на каждую из дат
+                #               (пер-дневная нумерация Stage 2: смена id
+                #               на ночной перерыв торгов — не разрыв
+                #               данных; документировано в METHOD_SPEC).
+                # Мульти-сегментная дата без пересечения id НЕ стыкуется
+                # (несовместимые последовательности не объединяются).
+                joints = [tkr for tkr in common
+                          if (prev[tkr] & curr[tkr])
+                          or (len(prev[tkr]) == 1 and len(curr[tkr]) == 1)]
+                if not joints:
+                    reason = "segment_mismatch"
+        cut_before[k] = bool(reason)
+        cut_reasons[k] = reason
+        for tkr in curr:
             last_seen[tkr] = k
-            last_cont[tkr] = c
     return {"date_of_row": date_of_row, "dates": dates,
-            "cut_before": cut_before, "day_cont": day_cont,
-            "day_tick": day_tick, "day_ticker_cont": day_ticker_cont}
+            "cut_before": cut_before, "cut_reasons": cut_reasons,
+            "day_cont": day_cont, "day_tick": day_tick,
+            "day_ticker_segments": day_ticker_segments}
 
 
 def calendar_diagnostics(panel: dict) -> dict:
@@ -617,15 +648,41 @@ def candidate_panel_stats(sub: pd.DataFrame, cand_row, cut) -> dict:
         x = sub[cand_row["feature"]].to_numpy(float)
         # Correction 04 (Дефект 3): control — исходное определение Stage 5:
         # отсутствие сильного движения НИ ВВЕРХ, НИ ВНИЗ (~up & ~dn).
-        # Протоположное сильное движение (excluded) не является контролем.
+        # Противоположное сильное движение (excluded) не является контролем.
+        # Correction 05: excluded = dn & ~event — строка с ДВУМЯ сильными
+        # движениями (up&dn возможна на волатильном баре) остаётся event.
         event, control = _event_masks(sub, thr_label, direction)
         excluded = sub[
             _thr_col("dn" if direction == "up" else "up", thr_label)
-        ].to_numpy(dtype=bool)
+        ].to_numpy(dtype=bool) & ~event
         st = cliff_delta_contributions(x, event, control, date_idx)
         st["comparison"] = "event_vs_neutral_control"
         st["estimand"] = "cliffs_delta"
         st["excluded_mask"] = excluded
+        # Correction 05 (ТЗ §2.1): полная категоризация строк кандидата —
+        # 6 непересекающихся классов, покрывающих все наблюдения
+        fin = np.isfinite(x)
+        up = sub[_thr_col("up", thr_label)].to_numpy(dtype=bool)
+        dn = sub[_thr_col("dn", thr_label)].to_numpy(dtype=bool)
+        assert not (event & control).any(), "event ∩ control != empty"
+        assert not (event & excluded).any(), "event ∩ excluded != empty"
+        assert not (control & excluded).any(), "control ∩ excluded != empty"
+        n_total = int(len(sub))
+        n_ev = int((event & fin).sum())           # event, признак валиден
+        n_ev_i = int((event & ~fin).sum())        # event, признак NaN/Inf
+        n_ct = int((control & fin).sum())         # нейтральный контроль
+        n_ct_i = int((control & ~fin).sum())      # нейтральный, без признака
+        n_ex_v = int((excluded & fin).sum())      # excluded, признак валиден
+        n_ex_i = int((excluded & ~fin).sum())     # excluded, признак NaN/Inf
+        # тождество: total = ev + ev_i + ct + ct_i + ex_v + ex_i
+        assert n_ev + n_ev_i + n_ct + n_ct_i + n_ex_v + n_ex_i == n_total, \
+            "категоризация строк не покрывает все наблюдения"
+        st["mask_diag"] = {
+            "n_total": n_total, "n_event": n_ev, "n_event_invalid": n_ev_i,
+            "n_control": n_ct, "n_control_invalid": n_ct_i,
+            "n_excluded": n_ex_v + n_ex_i,
+            "n_excluded_valid": n_ex_v, "n_excluded_invalid": n_ex_i,
+            "n_other": 0, "n_valid_feature": int(fin.sum())}
     else:
         grp, contrast = _group_masks(sub, cand_row, cut)
         if cand_row["family"] == "tercile":
@@ -639,6 +696,30 @@ def candidate_panel_stats(sub: pd.DataFrame, cand_row, cut) -> dict:
             st = prop_diff_contributions(event, grp, contrast, date_idx)
             st["comparison"] = "pattern_vs_not_pattern"
             st["estimand"] = "prop_diff_vs_not_pattern"
+        # Correction 05 (ТЗ §2.1): категории grp/contrast-семейств —
+        # разбиение по группам контраста: grp_v, ct_v, grp_i, ct_i, other
+        if cand_row["family"] == "tercile":
+            fin = np.isfinite(sub[cand_row["feature"]].to_numpy(float))
+        else:
+            fin = np.ones(len(sub), bool)
+        grp_m = grp.astype(bool)
+        ct_m = (contrast.astype(bool) if contrast is not None
+                else np.zeros(len(sub), bool))
+        n_total = int(len(sub))
+        n_ev = int((event & fin).sum())           # инфо: сильные движения
+        n_grp_v = int((grp_m & fin).sum())
+        n_ct = int((ct_m & fin).sum())
+        n_grp_i = int((grp_m & ~fin).sum())
+        n_ct_i = int((ct_m & ~fin).sum())
+        n_other = int((~grp_m & ~ct_m).sum())     # вне контраста (мид и пр.)
+        assert n_grp_v + n_ct + n_grp_i + n_ct_i + n_other == n_total, \
+            "категоризация grp/contrast не покрывает все наблюдения"
+        st["mask_diag"] = {
+            "n_total": n_total, "n_event": n_ev, "n_event_invalid": 0,
+            "n_control": n_ct, "n_control_invalid": n_ct_i,
+            "n_excluded": 0, "n_excluded_valid": 0,
+            "n_excluded_invalid": 0,
+            "n_other": n_other, "n_valid_feature": int(fin.sum())}
     st["date_idx"] = date_idx
     st["panel"] = panel
     return st
@@ -683,9 +764,11 @@ def panel_inference(st: dict, n_replicates: int, block_dates: int,
                     "boot_empty": n_replicates,
                     "t_obs": st.get("point", float("nan"))})
         return res
-    # Correction 04 (Дефект 1): p-value использует ТЕ ЖЕ допустимые
-    # блоки, что и CI/тесты (continuity-разрезы, без дублей последней даты)
-    p_val = panel_pairs_pvalue(st, n_replicates, seed, blocks)
+    # Correction 05: точный условный перестановочный тест внутри дат
+    # (единица перестановки — строки синхронной календарной даты;
+    # временная структура и синхронность тикеров не разрушаются).
+    p_val, n_perm_units = panel_permutation_pvalue(st, n_replicates, seed)
+    res["p_n_permutation_units"] = n_perm_units
     # wild по датам — диагностическая альтернатива (антиконсервативна
     # при малом числе событийных кластеров, в отчётах для сравнения)
     p_wild, _, _ = wild_cluster_pvalue(st["c_date"], np.arange(D),
@@ -694,10 +777,16 @@ def panel_inference(st: dict, n_replicates: int, block_dates: int,
     reps = panel_block_bootstrap_contrast(st, blocks, n_replicates, seed + 1)
     lo, hi = percentile_ci(reps)
     finite = reps[np.isfinite(reps)]
-    res.update({"p_value": p_val, "p_wild_diag": p_wild, "p_status": "ok",
+    res.update({"p_value": p_val, "p_wild_diag": p_wild,
+                "p_status": "ok" if np.isfinite(p_val)
+                else "insufficient_permutation_units",
                 "boot_lo": lo, "boot_hi": hi,
                 "boot_empty": int(n_replicates - len(finite)),
-                "t_obs": st["point"]})
+                "t_obs": st["point"],
+                "n_blocks": len(blocks),          # допустимых блоков primary
+                "n_insufficient_reason": (
+                    f"calendar_dates={D}<{min_calendar_dates}"
+                    if D < min_calendar_dates else "")})
     return res
 
 
@@ -925,6 +1014,138 @@ def classify_verdicts(val_res: pd.DataFrame, oos_res: pd.DataFrame,
     return pd.DataFrame(rows)
 
 
+def validate_stage5_inputs(bars: dict, period: tuple) -> pd.DataFrame:
+    """Fail-closed аудит входных баров (Correction 05, ТЗ §7).
+
+    Политика: ошибки данных не превращаются молча в статистические
+    наблюдения. Fail (Stage5Error): дубликаты (ticker, timestamp),
+    несортированные бары, NaN/Inf в OHLC, close<=0, volume<0,
+    high<max(open,close), low>min(open,close), timestamps вне периода,
+    некорректный block_id (не 'continuity_id|segment'), разрыв шага
+    ВНУТРИ заявленного continuity-сегмента (continuity_id невалиден).
+    volume==0 — легитимно, попадает в диагностику, не fail.
+    Признаки с NaN — легитимны (исключаются fin-масками, counts в отчёте).
+    Возвращает DataFrame диагностики (тикер, причина, count, диапазон).
+    """
+    rows = []
+    problems = []
+    for tk, df in sorted(bars.items()):
+        def issue(kind, cnt, ts_first=None, ts_last=None, fail=True):
+            rows.append({"ticker": tk, "issue": kind, "count": int(cnt),
+                         "first_ts": ts_first, "last_ts": ts_last})
+            if fail and cnt:
+                problems.append(f"{tk}: {kind}={cnt}")
+
+        ts = df["timestamp"]
+        # 1. несортированные бары
+        if not ts.is_monotonic_increasing:
+            issue("unsorted_timestamps",
+                  int((ts.diff().dropna() < pd.Timedelta(0)).sum()))
+        # 2. дубликаты (ticker, timestamp)
+        dup = int(ts.duplicated().sum())
+        issue("duplicate_timestamps", dup)
+        # 3. NaN/Inf в OHLC
+        for col in ("open", "high", "low", "close"):
+            bad = ~np.isfinite(df[col].to_numpy(float))
+            issue(f"nonfinite_{col}", int(bad.sum()))
+        # 4. некорректные OHLC-соотношения
+        o, h = df["open"].to_numpy(float), df["high"].to_numpy(float)
+        lo, c = df["low"].to_numpy(float), df["close"].to_numpy(float)
+        issue("high_lt_body", int((h < np.maximum(o, c)).sum()))
+        issue("low_gt_body", int((lo > np.minimum(o, c)).sum()))
+        issue("nonpositive_close", int((c <= 0).sum()))
+        # 5. объёмы
+        v = df["volume"].to_numpy(float)
+        issue("negative_volume", int((v < 0).sum()))
+        issue("zero_volume_diag", int((v == 0).sum()), fail=False)
+        # 6. timestamps вне периода
+        out_p = ((ts < period[0]) | (ts > period[1])).sum()
+        issue("outside_period", int(out_p))
+        # 7. block_id = continuity_id|segment
+        bad_block = (df["block_id"].astype(str)
+                     != df["continuity_id"].astype(str) + "|"
+                     + df["segment"].astype(str))
+        issue("malformed_block_id", int(bad_block.sum()))
+        bad_seg = ~df["segment"].isin(["is", "val", "oos"])
+        issue("unknown_segment", int((~bad_seg.isna() & bad_seg).sum()))
+        # 8. разрыв шага внутри continuity-сегмента (continuity невалиден)
+        gaps = 0
+        for cid, g in df.groupby("continuity_id", sort=False):
+            gt = pd.to_datetime(g["timestamp"]).sort_values()
+            step = gt.diff().dropna()
+            med = step.mode()
+            if len(step) and len(med):
+                gaps += int((step != med.iloc[0]).sum())
+        issue("gap_inside_continuity_segment", gaps)
+        # 9. признаки NaN (диагностика, не fail)
+        feat_nan = int(sum(
+            (~np.isfinite(df[c].to_numpy(float))).sum()
+            for c in ("rel_volume", "vol_burst_3", "atr_pct", "hv_ratio_50")
+            if c in df))
+        issue("feature_nan_diag", feat_nan, fail=False)
+    if problems:
+        raise Stage5Error("validate_stage5_inputs (fail-closed, ТЗ §7): "
+                          + "; ".join(problems[:12]))
+    return pd.DataFrame(rows)
+
+
+def per_ticker_aggregates(pt_boot: pd.DataFrame,
+                          tickers=("GAZP", "LKOH", "ROSN", "SBER",
+                                   "VTBR")) -> pd.DataFrame:
+    """Межтикерный аудит (Correction 05, ТЗ §6): различает ТРИ понятия —
+    панельный эффект, повторяемость между тикерами, универсальность.
+
+    pt_n_pos/pt_n_neg — знаки point по тикерам; pt_sign_agreement —
+    доля тикеров с знаком, совпадающим с панельным; pt_n_significant —
+    тикеров с CI, не содержащим 0; classification:
+      panel_only            — панельный CI значим, но знак не повторяется
+                              устойчиво (сильный эффект одного тикера не
+                              скрывает противоположные);
+      consistent_effect     — знак повторяется у >= 4/5 тикеров;
+      universal_effect      — 5/5 тикеров значимы одного знака;
+      no_data               — per-ticker CI недоступны.
+    """
+    if not len(pt_boot):
+        return pd.DataFrame(
+            columns=["_key", "pt_n_pos", "pt_n_neg", "pt_n_significant",
+                     "pt_sign_agreement", "pt_classification"])
+    key_cols = ["family", "feature", "side", "horizon", "threshold_atr",
+                "direction"]
+    rows = []
+    for key, g in pt_boot.groupby(key_cols, dropna=False):
+        pts = g["t_obs"].to_numpy(float)
+        los = g["boot_lo"].to_numpy(float)
+        his = g["boot_hi"].to_numpy(float)
+        ok = np.isfinite(pts)
+        pts = pts[ok]
+        n_pos = int((pts > 0).sum())
+        n_neg = int((pts < 0).sum())
+        n_sig = int(((los > 0) | (his < 0))[ok].sum())
+        panel_sign = np.sign(pts.sum())
+        agree = float((np.sign(pts) == panel_sign).mean()) if len(pts) else 0.0
+        majority_sign = np.sign(n_pos - n_neg)  # знак большинства тикеров
+        if len(pts) < len(tickers):
+            cls = "no_data"
+        elif n_sig == len(tickers) and (n_pos == 0 or n_neg == 0):
+            cls = "universal_effect"
+        elif (n_pos >= 4 or n_neg >= 4) and panel_sign == majority_sign:
+            cls = "consistent_effect"
+        elif n_pos and n_neg and panel_sign != majority_sign:
+            # панельный эффект противоречит большинству тикеров: его тянет
+            # меньшинство — НЕ засчитывать как повторяемость (ТЗ §6)
+            cls = "panel_only"
+        elif n_pos and n_neg:
+            cls = "split_effect"
+        else:
+            cls = "inconclusive"
+        rows.append({**{k: v for k, v in zip(key_cols, key)},
+                     "pt_n_pos": n_pos, "pt_n_neg": n_neg,
+                     "pt_n_significant": n_sig,
+                     "pt_sign_agreement": round(agree, 3),
+                     "pt_classification": cls})
+    return pd.DataFrame(rows)
+
+
 def bootstrap_oos_candidates(bars, tgt, cand: pd.DataFrame, cuts: TercileCuts,
                              freeze: str) -> tuple:
     """Панельный вывод для ВСЕХ кандидатов на OOS (Correction 03).
@@ -971,6 +1192,20 @@ def bootstrap_oos_candidates(bars, tgt, cand: pd.DataFrame, cuts: TercileCuts,
                     "p_n_both_dates": primary["p_n_both_dates"],
                     "p_n_neither_dates": primary["p_n_neither_dates"],
                     "p_wild_diag": primary.get("p_wild_diag", float("nan")),
+                    "p_n_permutation_units": primary.get(
+                        "p_n_permutation_units", 0),
+                    "n_mask_event": st.get("mask_diag", {}).get("n_event", 0),
+                    "n_mask_control": st.get("mask_diag", {}).get(
+                        "n_control", 0),
+                    "n_mask_excluded": st.get("mask_diag", {}).get(
+                        "n_excluded", 0),
+                    "n_mask_excluded_invalid": st.get("mask_diag", {}).get(
+                        "n_excluded_invalid", 0),
+                    "n_mask_neutral_invalid": st.get("mask_diag", {}).get(
+                        "n_control_invalid", 0),
+                    "n_mask_event_invalid": st.get("mask_diag", {}).get(
+                        "n_event_invalid", 0),
+                    "n_mask_total": st.get("mask_diag", {}).get("n_total", 0),
                     "p_method": primary["p_method"],
                     "p_B": primary["p_B"],
                     "p_block_dates": primary["p_block_dates"],
@@ -978,6 +1213,11 @@ def bootstrap_oos_candidates(bars, tgt, cand: pd.DataFrame, cuts: TercileCuts,
                     "p_estimand": st.get("estimand", ""),
                     "p_comparison": st.get("comparison", ""),
                     "p_status": primary["p_status"]})
+        row["n_blocks_primary"] = len(panel_blocks_from_cuts(
+            st["panel"]["cut_before"], ci["block_dates"]))
+        for b in ci["sensitivity_block_dates"]:
+            nb = len(panel_blocks_from_cuts(st["panel"]["cut_before"], b))
+            row[f"n_blocks_b{b}"] = nb
         for b in ci["sensitivity_block_dates"]:
             if b == ci["block_dates"]:
                 continue

@@ -319,6 +319,10 @@ def cliff_delta_contributions(x: np.ndarray, ev: np.ndarray, ct: np.ndarray,
     n1, n2 = int(ev.sum()), int(ct.sum())
     if n1 == 0 or n2 == 0:
         return {"valid": False}
+    # Correction 05: глобальные строки ev U ct (в порядке [ev; ct]) и
+    # полная матрица знаков (n1+n2)^2 — для ТОЧНОЙ полной перестановки
+    g_rows = np.concatenate([np.where(ev)[0], np.where(ct)[0]])
+    s_g = np.sign(x[g_rows][:, None] - x[g_rows][None, :]).astype(np.float32)
     D = int(date_idx.max()) + 1
     x_ev, x_ct = x[ev], x[ct]
     s = np.sign(x_ev[:, None] - x_ct[None, :])  # пары (n1, n2)
@@ -339,6 +343,16 @@ def cliff_delta_contributions(x: np.ndarray, ev: np.ndarray, ct: np.ndarray,
     # содержать ОБЕ группы; NaN не является control (ev/ct уже & fin)
     Ev_d = np.bincount(date_idx[ev], minlength=D).astype(float)
     Ct_d = np.bincount(date_idx[ct], minlength=D).astype(float)
+    # Correction 05: перестановочные единицы — активные даты (есть ОБЕ
+    # группы); строки даты ev U ct, внутридатная s-матрица m_d x m_d
+    # перестановочные единицы: (позиции строк даты в g_rows, k_ev)
+    g_date = date_idx[g_rows]
+    perm_blocks = []
+    for d in range(D):
+        idx = np.where(g_date == d)[0]
+        k = int(ev[g_rows[idx]].sum())
+        if 0 < k < len(idx):
+            perm_blocks.append((idx, k))
     c_date = np.zeros(D)
     np.add.at(c_date, date_idx, contrib)
     # сумма вкладов должна давать point (null = 0)
@@ -347,7 +361,10 @@ def cliff_delta_contributions(x: np.ndarray, ev: np.ndarray, ct: np.ndarray,
     return {"valid": True, "kind": "delta", "null": 0.0, "point": float(delta),
             "contrib": contrib, "c_date": c_date, "S": S,
             "n1_d": n1_d, "n2_d": n2_d, "E_d": E_d, "Cn_d": Cn_d,
-            "Ev_d": Ev_d, "Ct_d": Ct_d}
+            "Ev_d": Ev_d, "Ct_d": Ct_d,
+            "perm_blocks": perm_blocks,
+            "s_g": s_g,
+            "perm_kind": "delta"}
 
 
 def prop_diff_contributions(e: np.ndarray, grp: np.ndarray, contrast: np.ndarray,
@@ -383,10 +400,20 @@ def prop_diff_contributions(e: np.ndarray, grp: np.ndarray, contrast: np.ndarray
     Ct_d = np.bincount(date_idx[contrast], minlength=D).astype(float)
     c_date = np.zeros(D)
     np.add.at(c_date, date_idx, contrib)
+    # Correction 05: перестановочные единицы — активные даты (grp и
+    # contrast на одной дате); перестановка меток внутри даты
+    perm_blocks = []
+    for d in range(D):
+        ig = np.where(grp & (date_idx == d))[0]
+        ic = np.where(contrast & (date_idx == d))[0]
+        if len(ig) and len(ic):
+            rows = np.concatenate([ig, ic])
+            perm_blocks.append((len(ig), e[rows].astype(float)))
     return {"valid": True, "kind": "prop_diff", "null": 0.0,
             "point": point, "contrib": contrib, "c_date": c_date,
             "EG_d": EG_d, "G_d": G_d, "EM_d": EM_d, "C_d": C_d,
-            "E_d": E_d, "Cn_d": Cn_d, "Ev_d": Ev_d, "Ct_d": Ct_d}
+            "E_d": E_d, "Cn_d": Cn_d, "Ev_d": Ev_d, "Ct_d": Ct_d,
+            "perm_blocks": perm_blocks, "perm_kind": "prop_diff"}
 
 
 def panel_blocks_from_cuts(cut_before: np.ndarray, block_dates: int
@@ -434,6 +461,93 @@ def panel_pairs_pvalue(st: dict, B: int, seed: int,
     t_obs = float(st["point"] - st["null"])
     n_ge = int(np.sum(np.abs(r - np.mean(r)) >= abs(t_obs)))
     return float((n_ge + 1) / (len(r) + 1))
+
+
+def benjamini_yekutieli(pvals: np.ndarray) -> np.ndarray:
+    """BY (Benjamini-Yekutieli 2001): FDR-контроль при ПРОИЗВОЛЬНОЙ
+    зависимости p-value (основной метод Correction 05): семейство OOS_C
+    содержит сильно зависимые гипотезы (общие события, пересекающиеся
+    горизонты, up/down пары, коррелирующие признаки) — условия PRDS,
+    требуемые для BH, не гарантируются. c(m) = sum_{k=1..m} 1/k."""
+    p = np.asarray(pvals, dtype=float)
+    m = len(p)
+    if m == 0:
+        return np.array([])
+    order = np.argsort(p, kind="stable")
+    ranked = p[order]
+    c_m = float(np.sum(1.0 / np.arange(1, m + 1)))
+    q_sorted = np.minimum.accumulate(
+        (m * c_m * ranked / np.arange(1, m + 1))[::-1])[::-1]
+    q_sorted = np.minimum(q_sorted, 1.0)
+    q = np.empty(m)
+    q[order] = q_sorted
+    return q
+
+
+def panel_permutation_pvalue(st: dict, B: int, seed: int) -> tuple:
+    """Условный перестановочный тест внутри дат (Correction 05, ТЗ §1.2).
+
+    H0: распределения признака у event и neutral control одинаковы
+    (обменяемость меток; для delta: P(X_ev>X_ct) = P(X_ev<X_ct)).
+    Единица перестановки — СТРОКИ одной синхронной календарной даты:
+    метки event/contrast перемешиваются внутри каждой активной даты
+    (есть обе группы) при фиксированных размерах групп. Это точный
+    условный тест: временная структура признака (AR, общие факторы,
+    синхронность тикеров) НЕ меняется — меняются только метки в
+    пределах даты, поэтому обменяемость при H0 не нарушает ни
+    автокорреляцию, ни кросс-тикерные шоки.
+
+    Статистика — ТОТ ЖЕ estimand, что у point estimate:
+      delta:     T = (offdiag_sum + sum_d S*_dd) / (n1*n2), где S*_dd
+                 считается по переставленным меткам даты;
+      prop_diff: T = EG*/G - EM*/C, EG*/EM* — суммы target по
+                 переставленным меткам дат.
+    Двусторонний p: p = (1 + #{|T*_b| >= |T_obs|}) / (B + 1).
+    Дискретность: сетка 1/(B+1); минимальный p = 1/(B+1) (не 0).
+    Возвращает (p_value, n_active_dates). Если активных дат < 2 —
+    p = NaN (insufficient_permutation_units, fail-closed).
+    """
+    if not st.get("valid") or st.get("perm_kind") is None:
+        return float("nan"), 0
+    blocks = st["perm_blocks"]
+    if len(blocks) < 2:
+        return float("nan"), len(blocks)  # нет единиц перестановки
+    rng = np.random.default_rng(seed)
+    T_obs = float(st["point"] - st.get("null", 0.0))
+    if st["perm_kind"] == "delta":
+        n1 = float(np.sum(st["n1_d"]))
+        n2 = float(np.sum(st["n2_d"]))
+        if n1 * n2 == 0:
+            return float("nan"), len(blocks)
+        # Correction 05 (исправление неточности первой версии): ПОЛНАЯ
+        # перестановка — междатные пары меняются вместе с метками.
+        # T* = (z^T A - z^T S z)/(n1*n2), A = S @ 1, z — метки ev (0/1)
+        # с перестановкой ВНУТРИ дат (размеры групп дат фиксированы).
+        S = st["s_g"]
+        n = S.shape[0]
+        A = S.sum(axis=1)
+        Z = np.zeros((B, n), dtype=np.float32)
+        for idx, k in blocks:  # idx — позиции даты в g_rows, k = |ev|
+            md = len(idx)
+            perms = np.argsort(rng.random((B, md)), axis=1)
+            Z[np.arange(B)[:, None], idx[perms[:, :k]]] = 1.0
+        W = S @ Z.T                      # (n, B)
+        quad = np.einsum("bi,ib->b", Z, W)   # z^T S z по репликам
+        lin = Z @ A                      # z^T A
+        Tstat = (lin - quad) / (n1 * n2)
+    else:  # prop_diff
+        G, C = float(np.sum(st["G_d"])), float(np.sum(st["C_d"]))
+        if G * C == 0:
+            return float("nan"), len(blocks)
+        Tstat = np.zeros(B)
+        for k, tgt in blocks:  # k = |grp| в дате, tgt — target-вектор даты
+            md = len(tgt)
+            perms = np.argsort(rng.random((B, md)), axis=1)
+            eg = tgt[perms[:, :k]].sum(axis=1)          # EG*_d
+            em = tgt.sum() - eg                          # EM*_d
+            Tstat += eg / G - em / C
+    p = float((1 + int(np.sum(np.abs(Tstat) >= abs(T_obs)))) / (B + 1))
+    return p, len(blocks)
 
 
 def panel_replicate_freq(blocks: List[np.ndarray], B: int, rng,

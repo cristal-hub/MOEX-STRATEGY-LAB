@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import platform
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -77,11 +78,25 @@ def run_manifest(out_dir: Path, snapshot_id: str, snap: Dict, freeze: str,
                  input_hashes: Dict[str, str], elapsed_s: float,
                  peak_mem_mb: float, n_tickers: int, n_bars: int,
                  n_observations: int) -> Dict:
+    # Correction 05 (ТЗ §8): git commit, формат отчётов, seed-политика
+    commit = "unknown"
+    try:
+        commit = subprocess.run(
+            ["git", "rev-parse", "HEAD"], capture_output=True, text=True,
+            cwd=str(Path(__file__).resolve().parents[2]), timeout=10
+        ).stdout.strip() or "unknown"
+    except Exception:
+        pass
     return {
         "stage5_version": snap["stage5_version"],
         "snapshot_id": snapshot_id,
         "freeze_sha256": freeze,
+        "git_commit": commit,
+        "report_format_version": "stage5-reports-05",
         "input_hashes": input_hashes,
+        "seed_policy": (
+            "SHA256(freeze|candidate|method|block_dates[,ticker]) -> uint32; "
+            "без builtin hash; детерминировано между процессами"),
         "elapsed_seconds": round(elapsed_s, 3),
         "peak_memory_mb": round(peak_mem_mb, 1),
         "n_tickers": n_tickers,
