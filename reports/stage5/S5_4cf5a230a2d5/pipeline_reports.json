@@ -1,0 +1,182 @@
+{
+  "n_hypotheses": {
+    "sequence": 210,
+    "tercile": 2520,
+    "univariate": 1260
+  },
+  "reports": {
+    "analysis_notes": [],
+    "load_log": [
+      {
+        "file": "LKOH_dirty_demo_5m.csv",
+        "level": "warning",
+        "message": "проблемы парсинга: NaT=0, не-числа={'close': 1}",
+        "ticker": null
+      },
+      {
+        "file": "GAZP_synthetic_demo_5m.csv",
+        "level": "info",
+        "message": "демо-файл GAZP_synthetic_demo_5m.csv для тикера GAZP проигнорирован: используется реальный файл GAZP_5m.csv (приоритет реальных данных)",
+        "ticker": "GAZP"
+      },
+      {
+        "file": "GAZP_5m.csv",
+        "level": "info",
+        "message": "загружено 9087 строк из GAZP_5m.csv (источник данных: реальный CSV; источник тикера: column; зона: naive -> Europe/Moscow)",
+        "ticker": "GAZP"
+      },
+      {
+        "file": "LKOH_dirty_demo_5m.csv",
+        "level": "info",
+        "message": "демо-файл LKOH_dirty_demo_5m.csv для тикера LKOH проигнорирован: используется реальный файл LKOH_5m.csv (приоритет реальных данных)",
+        "ticker": "LKOH"
+      },
+      {
+        "file": "LKOH_5m.csv",
+        "level": "info",
+        "message": "загружено 9087 строк из LKOH_5m.csv (источник данных: реальный CSV; источник тикера: column; зона: naive -> Europe/Moscow)",
+        "ticker": "LKOH"
+      },
+      {
+        "file": "ROSN_5m.csv",
+        "level": "info",
+        "message": "загружено 9087 строк из ROSN_5m.csv (источник данных: реальный CSV; источник тикера: column; зона: naive -> Europe/Moscow)",
+        "ticker": "ROSN"
+      },
+      {
+        "file": "SBER_synthetic_demo_5m.csv",
+        "level": "info",
+        "message": "демо-файл SBER_synthetic_demo_5m.csv для тикера SBER проигнорирован: используется реальный файл SBER_5m.csv (приоритет реальных данных)",
+        "ticker": "SBER"
+      },
+      {
+        "file": "SBER_5m.csv",
+        "level": "info",
+        "message": "загружено 9087 строк из SBER_5m.csv (источник данных: реальный CSV; источник тикера: column; зона: naive -> Europe/Moscow)",
+        "ticker": "SBER"
+      },
+      {
+        "file": "VTBR_5m.csv",
+        "level": "info",
+        "message": "загружено 9087 строк из VTBR_5m.csv (источник данных: реальный CSV; источник тикера: column; зона: naive -> Europe/Moscow)",
+        "ticker": "VTBR"
+      }
+    ],
+    "quality_summary": {
+      "status_errors": 0,
+      "status_ok": 0,
+      "status_warnings": 5,
+      "tickers_total": 5,
+      "tz_alignment": null
+    },
+    "session_filter": {
+      "GAZP": {
+        "excluded_holiday_rows": 199,
+        "excluded_out_of_window_rows": 2024,
+        "excluded_weekend_rows": 0,
+        "holiday_dates_with_rows": {
+          "2026-11-04": 199
+        },
+        "main_evening_transitions": 44,
+        "overnight_day_transitions": 43,
+        "real_gap_details": [],
+        "real_intra_session_gaps": 0,
+        "rows_after": 6864,
+        "rows_before": 9087,
+        "segments_count": 88,
+        "weekend_dates_with_rows": []
+      },
+      "LKOH": {
+        "excluded_holiday_rows": 199,
+        "excluded_out_of_window_rows": 2024,
+        "excluded_weekend_rows": 0,
+        "holiday_dates_with_rows": {
+          "2026-11-04": 199
+        },
+        "main_evening_transitions": 44,
+        "overnight_day_transitions": 43,
+        "real_gap_details": [],
+        "real_intra_session_gaps": 0,
+        "rows_after": 6864,
+        "rows_before": 9087,
+        "segments_count": 88,
+        "weekend_dates_with_rows": []
+      },
+      "ROSN": {
+        "excluded_holiday_rows": 199,
+        "excluded_out_of_window_rows": 2024,
+        "excluded_weekend_rows": 0,
+        "holiday_dates_with_rows": {
+          "2026-11-04": 199
+        },
+        "main_evening_transitions": 44,
+        "overnight_day_transitions": 43,
+        "real_gap_details": [],
+        "real_intra_session_gaps": 0,
+        "rows_after": 6864,
+        "rows_before": 9087,
+        "segments_count": 88,
+        "weekend_dates_with_rows": []
+      },
+      "SBER": {
+        "excluded_holiday_rows": 199,
+        "excluded_out_of_window_rows": 2024,
+        "excluded_weekend_rows": 0,
+        "holiday_dates_with_rows": {
+          "2026-11-04": 199
+        },
+        "main_evening_transitions": 44,
+        "overnight_day_transitions": 43,
+        "real_gap_details": [],
+        "real_intra_session_gaps": 0,
+        "rows_after": 6864,
+        "rows_before": 9087,
+        "segments_count": 88,
+        "weekend_dates_with_rows": []
+      },
+      "VTBR": {
+        "excluded_holiday_rows": 199,
+        "excluded_out_of_window_rows": 2024,
+        "excluded_weekend_rows": 0,
+        "holiday_dates_with_rows": {
+          "2026-11-04": 199
+        },
+        "main_evening_transitions": 44,
+        "overnight_day_transitions": 43,
+        "real_gap_details": [],
+        "real_intra_session_gaps": 0,
+        "rows_after": 6864,
+        "rows_before": 9087,
+        "segments_count": 88,
+        "weekend_dates_with_rows": []
+      }
+    },
+    "settings_used": {
+      "features": {
+        "annualization_days": 252,
+        "atr_change_lag": 14,
+        "atr_method": "wilder",
+        "atr_period": 14,
+        "atr_rank_window": 50,
+        "bars_per_day": 105,
+        "hv_window": 50,
+        "local_extreme_window": 20,
+        "peak_window": 20,
+        "ret_horizons": [
+          1,
+          3,
+          6,
+          12
+        ],
+        "vol_ma_window": 20,
+        "vol_max_window": 20
+      },
+      "segments": {
+        "is": 0.6,
+        "oos": 0.2,
+        "val": 0.2
+      },
+      "time_filter_enabled": true
+    }
+  }
+}

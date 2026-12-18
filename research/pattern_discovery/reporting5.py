@@ -1,0 +1,71 @@
+"""Stage 5: детерминированная запись результатов (CSV/JSON/manifest)."""
+from __future__ import annotations
+
+import hashlib
+import json
+import platform
+import sys
+import time
+from pathlib import Path
+from typing import Dict
+
+import numpy as np
+import pandas as pd
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def write_csv(df: pd.DataFrame, path: Path) -> None:
+    """CSV с фиксированным форматом float (воспроизводимость байт-в-байт)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    df.to_csv(path, index=False, float_format="%.10g", lineterminator="\n")
+
+
+def write_json(obj, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(obj, ensure_ascii=False, indent=2,
+                               sort_keys=True, default=_json_default) + "\n",
+                    encoding="utf-8")
+
+
+def _json_default(o):
+    if isinstance(o, (np.integer,)):
+        return int(o)
+    if isinstance(o, (np.floating,)):
+        return float(o)
+    if isinstance(o, (np.bool_,)):
+        return bool(o)
+    if isinstance(o, pd.Timestamp):
+        return str(o)
+    return str(o)
+
+
+def run_manifest(out_dir: Path, snapshot_id: str, snap: Dict, freeze: str,
+                 input_hashes: Dict[str, str], elapsed_s: float,
+                 peak_mem_mb: float, n_tickers: int, n_bars: int,
+                 n_observations: int) -> Dict:
+    return {
+        "stage5_version": snap["stage5_version"],
+        "snapshot_id": snapshot_id,
+        "freeze_sha256": freeze,
+        "input_hashes": input_hashes,
+        "elapsed_seconds": round(elapsed_s, 3),
+        "peak_memory_mb": round(peak_mem_mb, 1),
+        "n_tickers": n_tickers,
+        "n_bars": n_bars,
+        "n_observations": n_observations,
+        "environment": {
+            "python": sys.version.split()[0],
+            "platform": platform.platform(),
+            "numpy": np.__version__,
+            "pandas": pd.__version__,
+        },
+        "research_only": True,
+        "no_network": True,
+    }
