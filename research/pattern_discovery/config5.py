@@ -15,7 +15,7 @@ import copy
 import hashlib
 import json
 
-STAGE5_VERSION = "stage5-correction03-1.0.0"
+STAGE5_VERSION = "stage5-correction04-1.0.0"
 
 # ---------------------------------------------------------------- цели
 HORIZONS = [3, 6, 12, 24, 48]
@@ -94,8 +94,13 @@ STATS = {
                              "с собственными знаменателями реплики через "
                              "достаточные статистики вкладов; "
                              "p = (1 + #{|T* - mean(T*)| >= |estimand|})/(B+1)",
-        "p_implementation": "stats_tools.cliff_delta_contributions / "
-                            "prop_diff_contributions + panel_pairs_pvalue; "
+        "p_implementation": "Correction 04: единая машина репликации "
+                            "panel_replicate_freq (реальные блоки из "
+                            "panel_blocks_from_cuts(cut_before, 5), частоты "
+                            "дат, без np.minimum-заполнения) + "
+                            "_panel_replica_contrast (все пары реплики, "
+                            "включая межблочные, с кратностями) для CI И "
+                            "p-value; control univariate = ~up & ~dn; "
                             "B=2000; seed = SHA256(freeze|кандидат|oos_panel_wild)",
         "p_calibration": "стресс-сценарии панели 5 тикеров (AR(1) 0/0.3/0.9, "
                          "общий фактор, сочетание): FP@0.05 = 0.084..0.103 "

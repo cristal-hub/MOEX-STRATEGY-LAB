@@ -139,7 +139,7 @@ def main(argv=None) -> int:
     freeze = config5.freeze_sha()
     boot_df = pd.DataFrame()
     if len(survivors) and len(oos_res):
-        print("Stage 5 Correction 03: панельная синхронная машина — CI + p-value "
+        print("Stage 5 Correction 04: панельная синхронная машина — CI + p-value "
               "(B=2000, календарные даты, синхронные тикеры)...")
         boot_df, cal_diag = bootstrap_oos_candidates(frame.bars, tgt,
                                                      survivors_eval, cuts,
@@ -149,7 +149,8 @@ def main(argv=None) -> int:
         p_cols = ["boot_lo", "boot_hi", "boot_empty", "boot_B",
                   "boot_block_dates", "boot_null", "t_obs", "p_value_block",
                   "p_n_calendar_dates", "p_n_event_dates",
-                  "p_n_control_dates", "p_method", "p_B",
+                  "p_n_control_dates", "p_n_both_dates",
+                  "p_n_neither_dates", "p_method", "p_B",
                   "p_block_dates", "p_seed", "p_estimand", "p_comparison",
                   "p_wild_diag", "p_status"]
         oos_res = oos_res.merge(boot_df[key_cols + p_cols],
@@ -213,6 +214,21 @@ def main(argv=None) -> int:
             "threshold": float(r["threshold_atr"]),
             "direction": r["direction"],
             "comparison": r.get("comparison", r.get("p_comparison", "")),
+            "ticker": "PANEL(5)",
+            "event_definition": (
+                f"strong {r['direction']} move (thr={r['threshold_atr']} ATR, "
+                f"h={int(r['horizon'])})" if r["family"] == "univariate"
+                else f"group={r.get('side', '')} tercile; event=strong "
+                     f"{r['direction']} move"),
+            "control_definition": (
+                "no strong move up or down (~up & ~dn), finite feature"
+                if r["family"] == "univariate"
+                else ("mid tercile" if r["family"] == "tercile"
+                      else "not pattern, valid feature")),
+            "excluded_definition": (
+                f"opposite strong move (strong "
+                f"{'down' if r['direction'] == 'up' else 'up'}) — не контроль"
+                if r["family"] == "univariate" else "NaN feature rows"),
             "estimand": r.get("estimand", r.get("p_estimand", "")),
             "null_hypothesis": ("Cliffs_delta=0 (P(X_ev>X_ct)=P(X_ev<X_ct))"
                                 if r["family"] == "univariate"
@@ -221,6 +237,12 @@ def main(argv=None) -> int:
                                else r.get("estimand", "prop_diff")),
             "inference_method": ci["p_method"],
             "bootstrap_method": ci["ci_method"],
+            "block_definition": (
+                "blocks = panel_blocks_from_cuts(cut_before, "
+                f"{int(ci['block_dates'])}): последовательные общие "
+                "календарные даты без пересечения continuity-разрезов; "
+                "хвостовой блок короче — честный остаток; одна машина "
+                "репликации для CI и p-value"),
             "block_length": int(ci["block_dates"]),
             "seed": str(r.get("p_seed", "")),
             "alpha": alpha,

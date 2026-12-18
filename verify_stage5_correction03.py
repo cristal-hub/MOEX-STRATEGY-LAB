@@ -135,7 +135,8 @@ def check_contrib_integrity():
 def check_type1(n_sims: int):
     """Type-I error финального метода (ТЗ §7.2): панельный block-pairs
     p-value с гейтами и калибровочной поправкой alpha_confirmed."""
-    from research.pattern_discovery.stats_tools import panel_pairs_pvalue
+    from research.pattern_discovery.stats_tools import (panel_pairs_pvalue,
+                                                       panel_blocks_from_cuts)
     from research.pattern_discovery import config5 as cfg
     alpha_conf = cfg.STATS["ci_policy"]["alpha_confirmed"]
     scenarios = [
@@ -163,7 +164,9 @@ def check_type1(n_sims: int):
             if n_ev_d < 10 or n_ct_d < 10 or len(st["c_date"]) < 30:
                 gated += 1
                 continue
-            p = panel_pairs_pvalue(st, B, seed=s + 7, block_len=5)
+            # Correction 04: реальные блоки (сигнатура обновлена)
+            blocks = panel_blocks_from_cuts(np.zeros(40), 5)
+            p = panel_pairs_pvalue(st, B, s + 7, blocks)
             if not np.isfinite(p):
                 continue
             for a in alphas:

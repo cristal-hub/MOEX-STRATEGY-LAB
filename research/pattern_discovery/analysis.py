@@ -18,9 +18,10 @@ from . import config5
 from .stats_tools import (benjamini_hochberg, cliff_delta_contributions,
                           date_block_bootstrap, date_units, lift_ci_katz,
                           mann_whitney_u, panel_block_bootstrap_contrast,
-                          panel_blocks_from_cuts, percentile_ci,
-                          prop_diff_contributions, recentered_block_pvalue,
-                          two_prop_z, wild_cluster_pvalue, wilson_ci)
+                          panel_blocks_from_cuts, panel_pairs_pvalue,
+                          percentile_ci, prop_diff_contributions,
+                          recentered_block_pvalue, two_prop_z,
+                          wild_cluster_pvalue, wilson_ci)
 
 CONT_FEATURES = config5.FEATURE_NAMES_BASE + config5.FEATURE_NAMES_S5
 BIN_FEATURES = config5.FEATURE_NAMES_BINARY
@@ -528,6 +529,10 @@ def panel_structure(sub: pd.DataFrame) -> dict:
     """
     ts = pd.to_datetime(sub["timestamp"])
     day = ts.dt.strftime("%Y-%m-%d")
+    segs = sub["block_id"].astype(str).str.split("|").str[-1].unique()
+    if len(segs) > 1:
+        raise Stage5Error(f"панель содержит несколько сегментов: {segs} "
+                          "(IS/VAL/OOS не смешиваются)")
     cont = sub["block_id"].astype(str).str.split("|").str[0]
     tk = sub["ticker"].astype(str)
     dates = sorted(day.unique())
@@ -610,10 +615,17 @@ def candidate_panel_stats(sub: pd.DataFrame, cand_row, cut) -> dict:
     date_idx = panel["date_of_row"]
     if cand_row["family"] == "univariate":
         x = sub[cand_row["feature"]].to_numpy(float)
-        fin = np.isfinite(x)
-        st = cliff_delta_contributions(x, event, ~event, date_idx)
-        st["comparison"] = "event_vs_control"
+        # Correction 04 (Дефект 3): control — исходное определение Stage 5:
+        # отсутствие сильного движения НИ ВВЕРХ, НИ ВНИЗ (~up & ~dn).
+        # Протоположное сильное движение (excluded) не является контролем.
+        event, control = _event_masks(sub, thr_label, direction)
+        excluded = sub[
+            _thr_col("dn" if direction == "up" else "up", thr_label)
+        ].to_numpy(dtype=bool)
+        st = cliff_delta_contributions(x, event, control, date_idx)
+        st["comparison"] = "event_vs_neutral_control"
         st["estimand"] = "cliffs_delta"
+        st["excluded_mask"] = excluded
     else:
         grp, contrast = _group_masks(sub, cand_row, cut)
         if cand_row["family"] == "tercile":
@@ -650,10 +662,20 @@ def panel_inference(st: dict, n_replicates: int, block_dates: int,
            "p_B": n_replicates, "p_block_dates": block_dates,
            "p_seed": f"{seed:x}", "p_n_calendar_dates": D,
            "n_blocks": len(blocks)}
-    n_event_dates = int((st.get("E_d", np.array([0])) > 0).sum())
-    n_control_dates = D - n_event_dates
+    # Correction 04 (Дефект 4): счётчики независимы — дата может
+    # содержать ОБЕ группы; NaN/отсутствующий тикер не являются control
+    ev_mask = st.get("Ev_d", np.zeros(D)) > 0
+    ct_mask = st.get("Ct_d", np.zeros(D)) > 0
+    n_event_dates = int(ev_mask.sum())
+    n_control_dates = int(ct_mask.sum())
+    n_both_dates = int((ev_mask & ct_mask).sum())
+    n_neither_dates = int(D - n_event_dates - n_control_dates + n_both_dates)
+    assert n_event_dates + n_control_dates - n_both_dates \
+        + n_neither_dates == D, "тождество дат нарушено"
     res["p_n_event_dates"] = n_event_dates
     res["p_n_control_dates"] = n_control_dates
+    res["p_n_both_dates"] = n_both_dates
+    res["p_n_neither_dates"] = n_neither_dates
     if D < min_calendar_dates or n_event_dates < ci["min_event_dates"] \
             or n_control_dates < ci["min_control_dates"] or not st.get("valid"):
         res.update({"p_value": float("nan"), "p_status": "insufficient_blocks",
@@ -661,8 +683,9 @@ def panel_inference(st: dict, n_replicates: int, block_dates: int,
                     "boot_empty": n_replicates,
                     "t_obs": st.get("point", float("nan"))})
         return res
-    # Correction 03: панельный block-pairs p-value (синхронные даты)
-    p_val = panel_pairs_pvalue(st, n_replicates, seed, block_dates)
+    # Correction 04 (Дефект 1): p-value использует ТЕ ЖЕ допустимые
+    # блоки, что и CI/тесты (continuity-разрезы, без дублей последней даты)
+    p_val = panel_pairs_pvalue(st, n_replicates, seed, blocks)
     # wild по датам — диагностическая альтернатива (антиконсервативна
     # при малом числе событийных кластеров, в отчётах для сравнения)
     p_wild, _, _ = wild_cluster_pvalue(st["c_date"], np.arange(D),
@@ -945,6 +968,8 @@ def bootstrap_oos_candidates(bars, tgt, cand: pd.DataFrame, cuts: TercileCuts,
                     "p_n_calendar_dates": primary["p_n_calendar_dates"],
                     "p_n_event_dates": primary["p_n_event_dates"],
                     "p_n_control_dates": primary["p_n_control_dates"],
+                    "p_n_both_dates": primary["p_n_both_dates"],
+                    "p_n_neither_dates": primary["p_n_neither_dates"],
                     "p_wild_diag": primary.get("p_wild_diag", float("nan")),
                     "p_method": primary["p_method"],
                     "p_B": primary["p_B"],

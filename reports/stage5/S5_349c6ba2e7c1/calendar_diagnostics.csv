@@ -1,0 +1,2 @@
+n_calendar_dates,n_tickers_total,n_dates_all_tickers,n_dates_partial,n_continuity_sequences,min_seq_len,max_seq_len
+9,5,9,0,1,9,9

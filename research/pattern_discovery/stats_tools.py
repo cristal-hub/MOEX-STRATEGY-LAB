@@ -335,6 +335,10 @@ def cliff_delta_contributions(x: np.ndarray, ev: np.ndarray, ct: np.ndarray,
     n2_d = np.bincount(d_ct, minlength=D).astype(float)
     E_d = np.bincount(date_idx, weights=ev.astype(float), minlength=D)
     Cn_d = np.bincount(date_idx, minlength=D).astype(float)
+    # Дефект 4 (Correction 04): независимые счётчики дат — дата может
+    # содержать ОБЕ группы; NaN не является control (ev/ct уже & fin)
+    Ev_d = np.bincount(date_idx[ev], minlength=D).astype(float)
+    Ct_d = np.bincount(date_idx[ct], minlength=D).astype(float)
     c_date = np.zeros(D)
     np.add.at(c_date, date_idx, contrib)
     # сумма вкладов должна давать point (null = 0)
@@ -342,7 +346,8 @@ def cliff_delta_contributions(x: np.ndarray, ev: np.ndarray, ct: np.ndarray,
         "сумма вкладов Cliff's delta != point estimate"
     return {"valid": True, "kind": "delta", "null": 0.0, "point": float(delta),
             "contrib": contrib, "c_date": c_date, "S": S,
-            "n1_d": n1_d, "n2_d": n2_d, "E_d": E_d, "Cn_d": Cn_d}
+            "n1_d": n1_d, "n2_d": n2_d, "E_d": E_d, "Cn_d": Cn_d,
+            "Ev_d": Ev_d, "Ct_d": Ct_d}
 
 
 def prop_diff_contributions(e: np.ndarray, grp: np.ndarray, contrast: np.ndarray,
@@ -374,64 +379,55 @@ def prop_diff_contributions(e: np.ndarray, grp: np.ndarray, contrast: np.ndarray
     C_d = np.bincount(d_c, minlength=D).astype(float)
     E_d = np.bincount(date_idx, weights=e.astype(float), minlength=D)
     Cn_d = np.bincount(date_idx, minlength=D).astype(float)
+    Ev_d = np.bincount(date_idx[e], minlength=D).astype(float)
+    Ct_d = np.bincount(date_idx[contrast], minlength=D).astype(float)
     c_date = np.zeros(D)
     np.add.at(c_date, date_idx, contrib)
     return {"valid": True, "kind": "prop_diff", "null": 0.0,
             "point": point, "contrib": contrib, "c_date": c_date,
             "EG_d": EG_d, "G_d": G_d, "EM_d": EM_d, "C_d": C_d,
-            "E_d": E_d, "Cn_d": Cn_d}
+            "E_d": E_d, "Cn_d": Cn_d, "Ev_d": Ev_d, "Ct_d": Ct_d}
 
 
 def panel_blocks_from_cuts(cut_before: np.ndarray, block_dates: int
                            ) -> List[np.ndarray]:
     """Блоки последовательных КАЛЕНДАРНЫХ дат, разрезанные по границам
     continuity любого тикера, длина <= block_dates."""
+    # контракт (Correction 04): len(cut_before) == число дат D;
+    # cut_before[0] — заполнитель, cut_before[k] = разрез перед датой k
     blocks = []
     start = 0
-    for k in range(1, len(cut_before) + 1):
-        if k == len(cut_before) or cut_before[k] \
+    D = len(cut_before)
+    for k in range(1, D + 1):
+        if k == D or cut_before[k] \
                 or (k - start) >= block_dates:
             blocks.append(np.arange(start, k))
             start = k
     return blocks
 
 
-def panel_pairs_pvalue(st: dict, B: int, seed: int, block_len: int) -> float:
-    """Панельный block-pairs bootstrap p-value (Correction 03, основной).
+def panel_pairs_pvalue(st: dict, B: int, seed: int,
+                       blocks: List[np.ndarray]) -> float:
+    """Панельный block-pairs bootstrap p-value (Correction 04).
 
-    Ресэмплинг БЛОКОВ из block_len последовательных КАЛЕНДАРНЫХ дат с
-    возвращением (синхронно все тикеры; признаки не пересчитываются по
-    барам — используются достаточные статистики вкладов). Статистика
-    пересчитывается на реплике с её собственными знаменателями:
-    delta: S*/(n1*n2); prop_diff: EG*/G* - EM*/C*.
-    p = (1 + #{|T*_b - mean(T*)| >= |estimand - null|}) / (B + 1),
-    двусторонний, +1-коррекция дискретности.
-    Измеренная калибровка (стресс-сценарии панели 5 тикеров): FP@alpha=0.10
-    <= 0.163 (factor 1.63) -> порог подтверждения alpha_confirmed =
-    alpha / 1.7 (зафиксирован в config5 до прогона).
+    ВАЖНО (Дефект 1 исправлен): p-value принимает ТЕ ЖЕ допустимые
+    блоки, что и CI/тесты — panel_blocks_from_cuts(panel["cut_before"],
+    block_len): блок не пересекает continuity-разрезы, не дублирует
+    последнюю дату (частотная машина, а не np.minimum-заполнение),
+    короткая последовательность (< 2 допустимых блоков) -> NaN
+    (insufficient, fail-closed). Статистика реплики считается по ВСЕМ
+    парам дат реплики с кратностями (_panel_replica_contrast) — тот же
+    estimand, что у point estimate и CI.
+    p = (1 + #{|T*_b - mean(T*)| >= |estimand - null|}) / (B + 1).
     """
     if not st.get("valid"):
         return float("nan")
+    if len(blocks) < 2:
+        return float("nan")  # недостаточно независимых блоков
     rng = np.random.default_rng(seed)
     D = len(st["c_date"])
-    nb = (D + block_len - 1) // block_len
-    V = np.zeros((B, D))
-    picks = rng.integers(0, nb, size=(B, nb))
-    rows = np.repeat(np.arange(B), nb)
-    chosen = picks.ravel()
-    for off in range(block_len):
-        cols = np.minimum(chosen * block_len + off, D - 1)
-        np.add.at(V, (rows, cols), 1)
-    if st["kind"] == "delta":
-        Sstar = np.einsum("bi,ij,bj->b", V, st["S"], V)
-        n1s, n2s = V @ st["n1_d"], V @ st["n2_d"]
-        with np.errstate(divide="ignore", invalid="ignore"):
-            reps = np.where(n1s * n2s > 0, Sstar / (n1s * n2s), np.nan)
-    else:
-        eg, g = V @ st["EG_d"], V @ st["G_d"]
-        em, c = V @ st["EM_d"], V @ st["C_d"]
-        with np.errstate(divide="ignore", invalid="ignore"):
-            reps = np.where((g > 0) & (c > 0), eg / g - em / c, np.nan)
+    V, _ = panel_replicate_freq(blocks, B, rng, D, return_picks=True)
+    reps = _panel_replica_contrast(V, st)
     r = reps[np.isfinite(reps)]
     if len(r) < 10:
         return float("nan")
@@ -439,43 +435,70 @@ def panel_pairs_pvalue(st: dict, B: int, seed: int, block_len: int) -> float:
     n_ge = int(np.sum(np.abs(r - np.mean(r)) >= abs(t_obs)))
     return float((n_ge + 1) / (len(r) + 1))
 
+
+def panel_replicate_freq(blocks: List[np.ndarray], B: int, rng,
+                         D: int, return_picks: bool = False):
+    """Единая машина ресэмплинга блоков (Correction 04).
+
+    blocks — ДОПУСТИМЫЕ блоки календарных дат (последовательность дат
+    шкалы без пересечения continuity-разрезов; последний блок может быть
+    короче block_len — это честный остаток, а не искусственное
+    дополнение). Репликация выбирает len(blocks) блоков с возвращением;
+    реплика кодируется ЧАСТОТАМИ дат V (v_d >= 0 целые): повторный выбор
+    блока увеличивает частоты его дат — кратности пар учитываются
+    автоматически. Возвращает V (B x D) и, при return_picks, picks.
+    """
+    nb = len(blocks)
+    picks = rng.integers(0, nb, size=(B, nb))
+    M = np.zeros((nb, D))
+    for c, b in enumerate(blocks):
+        M[c, b] = 1
+    V = M[picks.ravel()].reshape(B, nb, D).sum(axis=1)
+    if return_picks:
+        return V, picks
+    return V
+
+
+def _panel_replica_contrast(V: np.ndarray, st: dict) -> np.ndarray:
+    """Контраст estimand'а по частотам дат (Дефект 2 исправлен).
+
+    delta: S* = v^T S v — квадратичная форма по ВСЕМ датам реплики:
+    включает внутри-датные, внутри-блочные И межблочные пары, с
+    кратностями при повторном выборе блока (v_d v_d' множители).
+    Это ровно определение Cliff's delta на мульти-множестве дат реплики:
+    delta* = sum_{i in ev*, j in ct*} s_ij / (n1* n2*).
+    prop_diff: линейные счётчики EG*/G* - EM*/C*.
+    """
+    if st["kind"] == "delta":
+        Sstar = np.einsum("bi,ij,bj->b", V, st["S"], V)
+        n1s, n2s = V @ st["n1_d"], V @ st["n2_d"]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return np.where(n1s * n2s > 0, Sstar / (n1s * n2s), np.nan)
+    eg, g = V @ st["EG_d"], V @ st["G_d"]
+    em, c = V @ st["EM_d"], V @ st["C_d"]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where((g > 0) & (c > 0), eg / g - em / c, np.nan)
+
+
 def panel_block_bootstrap_contrast(st: dict, blocks: List[np.ndarray],
-                                   B: int, seed: int) -> np.ndarray:
+                                   B: int, seed: int,
+                                   return_picks: bool = False) -> np.ndarray:
     """Синхронный панельный date-block bootstrap точечного контраста.
 
-    Репликация через достаточные статистики блоков: выбор блока переносит
-    ВСЕ наблюдения ВСЕХ тикеров выбранных дат вместе (синхронность), бары
-    не склеиваются, признаки пересчитываются через линейные статистики.
-    delta: точная формула S*/(n1*n2) на ресэмпле (S* — квадратичная
-    форма матрицы S по датам блока, n1/n2 — суммы счётчиков).
-    prop_diff: EG*/G* - EM*/C*.
-    Возвращает массив репликаций (NaN там, где знаменатель вырожден).
+    Correction 04: та же машина репликации, что и p-value
+    (panel_pairs_pvalue): допустимые блоки с реальными разрезами,
+    частоты дат, ВСЕ пары наблюдений реплики (включая межблочные) —
+    bootstrap оценивает ТОТ ЖЕ estimand, что и point estimate.
     """
     if not st.get("valid"):
-        return np.full(B, np.nan)
+        return (np.full(B, np.nan), None) if return_picks \
+            else np.full(B, np.nan)
     rng = np.random.default_rng(seed)
-    nb = len(blocks)
-    if st["kind"] == "delta":
-        Sb = np.array([float(st["S"][np.ix_(b, b)].sum()) for b in blocks])
-        n1b = np.array([float(st["n1_d"][b].sum()) for b in blocks])
-        n2b = np.array([float(st["n2_d"][b].sum()) for b in blocks])
-        counters = np.column_stack([Sb, n1b, n2b])
-        picks = rng.integers(0, nb, size=(B, nb))
-        sums = picks @ counters
-        with np.errstate(divide="ignore", invalid="ignore"):
-            denom = sums[:, 1] * sums[:, 2]
-            reps = np.where(denom > 0, sums[:, 0] / denom, np.nan)
-    else:
-        cnt = np.column_stack([st["EG_d"], st["G_d"], st["EM_d"], st["C_d"]])
-        # счётчики блока = суммы по датам блока
-        cnt_b = np.vstack([cnt[b].sum(axis=0) for b in blocks])
-        picks = rng.integers(0, nb, size=(B, nb))
-        sums = picks @ cnt_b
-        with np.errstate(divide="ignore", invalid="ignore"):
-            g = sums[:, 1]
-            c = sums[:, 3]
-            ok = (g > 0) & (c > 0)
-            reps = np.where(ok, sums[:, 0] / g - sums[:, 2] / c, np.nan)
+    D = len(st["c_date"])
+    V, picks = panel_replicate_freq(blocks, B, rng, D, return_picks=True)
+    reps = _panel_replica_contrast(V, st)
+    if return_picks:
+        return reps, picks
     return reps
 
 
