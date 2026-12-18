@@ -282,14 +282,14 @@ class TestStatistics:
     def test_bootstrap_constant_series_degenerate(self):
         rng = np.random.default_rng(1)
         n = 60
-        units, tickers = date_units(["GAZP"] * n,
+        units, tickers, conts = date_units(["GAZP"] * n,
                                     pd.date_range("2026-01-05", periods=n,
                                                   freq="5min", tz="Europe/Moscow"))
         vals = np.ones(n)
 
         def stat(idx):
             return float(vals[idx].mean())
-        reps = date_block_bootstrap(stat, units, tickers, 50, 5, rng)
+        reps = date_block_bootstrap(stat, units, tickers, 50, 5, rng, conts)
         assert (reps == 1.0).all()
 
     def test_base_rates_manual(self, frame):
@@ -321,6 +321,8 @@ class TestStatistics:
                   "wilson_low": wilson_lo,
                   "boot_lo": wilson_lo, "boot_hi": oos_lift + 0.2,
                   "boot_B": 2000, "boot_block_dates": 5, "boot_null": 1.0,
+                  "p_value_block": 0.04, "p_status": "ok",
+                  "p_method": "recentered_date_block_bootstrap_two_sided",
                   "tickers_agree": agree, "n_event": n_ev, "n_control": 500}
             return va, oo
         va0, oo0 = row(0.01, 1.4, 1.3, 1.05, 5, 80, 500)
@@ -424,13 +426,13 @@ class TestDeterminism:
         tgt, _ = build_targets_with_meta(frame.bars)
         m = _feature_matrix(frame.bars, tgt, "is")
         from research.pattern_discovery.stats_tools import date_units
-        units, tickers = date_units(m["ticker"].to_numpy(),
+        units, tickers, conts = date_units(m["ticker"].to_numpy(),
                                     pd.to_datetime(m["timestamp"]))
         rng1 = np.random.default_rng(20261117)
         rng2 = np.random.default_rng(20261117)
         stat = lambda idx: float(m.loc[m.index[idx], "rel_volume"].mean())  # noqa: E731
-        r1 = date_block_bootstrap(stat, units, tickers, 20, 5, rng1)
-        r2 = date_block_bootstrap(stat, units, tickers, 20, 5, rng2)
+        r1 = date_block_bootstrap(stat, units, tickers, 20, 5, rng1, conts)
+        r2 = date_block_bootstrap(stat, units, tickers, 20, 5, rng2, conts)
         assert np.allclose(r1, r2, equal_nan=True)
 
     def test_snapshot_freeze_stable(self):

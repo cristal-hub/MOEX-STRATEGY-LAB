@@ -1,0 +1,178 @@
+{
+  "atr_period": 14,
+  "base_extra_ret_horizons": [
+    24
+  ],
+  "features_base": [
+    "ret_1",
+    "ret_3",
+    "ret_6",
+    "ret_12",
+    "ret_24",
+    "rel_volume",
+    "vol_vs_max_prev",
+    "vol_change_pct",
+    "atr_frac",
+    "atr_pct_change",
+    "atr_pct_rank_in_window",
+    "hv_per_bar_pct",
+    "body_to_range",
+    "close_position",
+    "dist_to_local_max",
+    "dist_to_local_min",
+    "drawdown_from_peak",
+    "bars_since_peak",
+    "bars_since_trough"
+  ],
+  "features_binary": {
+    "inside_bar": "high[t]<high[t-1] и low[t]>low[t-1]",
+    "narrow3": "max(range,t-2..t) < 0.6 * mean(range,t-24..t-1) — сжатие диапазона",
+    "outside_bar": "high[t]>high[t-1] и low[t]<low[t-1]",
+    "seq3_dn": "3 подряд падающих close",
+    "seq3_up": "3 подряд растущих close (bar_direction последних 3 баров == +1)",
+    "volspike_dn": "rel_volume >= 2.0 и падающая свеча",
+    "volspike_up": "rel_volume >= 2.0 и растущая свеча"
+  },
+  "features_s5": {
+    "accel_ret_3": "ret_3[t] - ret_3[t-3] — ускорение/замедление",
+    "alternation_6": "доля смен направления close за последние 6 переходов (бары t-6..t)",
+    "atr_change_6": "atr[t] / atr[t-6] - 1",
+    "atr_ratio_50": "atr[t] / mean(atr,t-49..t) — текущий ATR к историческому уровню",
+    "comp_body_vol": "body_to_range[t] * rel_volume[t] — сильная свеча с объёмом",
+    "comp_price_vol": "sign(ret_6[t]) * vol_z_24[t] — направленное движение с объёмом",
+    "comp_range_vol": "range_over_atr[t] * rel_volume[t] — расширение диапазона с объёмом",
+    "comp_squeeze": "atr_pct_rank_in_window[t] * price_compression_24[t] — двойное сжатие",
+    "comp_vol_atr": "rel_volume[t] * atr_ratio_50[t] — объём против режима волатильности",
+    "hv_ratio_50": "hv_per_bar_pct[t] / mean(hv_per_bar_pct,t-49..t)",
+    "lower_shadow_ratio": "lower_shadow[t] / range[t] (0 если range=0)",
+    "price_compression_24": "max(close,t-23..t)/min(close,t-23..t) - 1 — сжатие цены",
+    "range_change_3": "range[t] / range[t-3] - 1 — изменение диапазона",
+    "range_over_atr": "range[t] / atr[t] — диапазон свечи в единицах ATR",
+    "range_rel_mean_24": "range[t] / mean(range,t-23..t-1) — текущая свеча против средней",
+    "signed_body_ratio": "(close[t]-open[t]) / range[t] — направленное тело",
+    "signed_rel_volume": "sign(close[t]-open[t]) * rel_volume[t] — объём с направлением",
+    "streak_signed": "число подряд идущих свечей того же направления, знак = направление (+вверх/-вниз)",
+    "upper_shadow_ratio": "upper_shadow[t] / range[t] (0 если range=0)",
+    "vol_burst_3": "v[t] / mean(v,t-3..t-1) — всплеск объёма",
+    "vol_decay_6_12": "mean(v,t-6..t-1) / mean(v,t-12..t-1) — затухание объёма",
+    "vol_trend_6_24": "mean(v,t-6..t-1) / mean(v,t-24..t-1)",
+    "vol_z_24": "(v[t]-mean(v,t-24..t-1)) / std(v,t-24..t-1)"
+  },
+  "freeze_sha256": "0c4b0e5f0457a14cf33e57024be62d43790b6c8b2a9f7e6b41609a1ecde0998d",
+  "horizons": [
+    3,
+    6,
+    12,
+    24,
+    48
+  ],
+  "input_hashes": {
+    "GAZP_5m.csv": "d8e408365f2907037e4849825cd528005dd9a649b305136f575516b09ae88d44",
+    "GAZP_synthetic_demo_5m.csv": "4600abfb043c121f2d98788ee6ee83149517ad4158c3851b5622161ebdb8cd76",
+    "LKOH_5m.csv": "900f48714623fb20e0e17be3fabcb1dfa093ae82f285401648b33fc2127e8224",
+    "LKOH_dirty_demo_5m.csv": "49576f241700c12f188d36a13c924ca2c9bacc9a60af6dc88725b8ca5e8056ae",
+    "ROSN_5m.csv": "619e813cfd58fe45a8ea7fc8a1e212b04ddfce0b073f66fc34779948f4a810bb",
+    "SBER_5m.csv": "36ea2d5fcfb93c4dc9a397cdd80cf8c0c4d40a5722946a6e4408456d515f32ca",
+    "SBER_synthetic_demo_5m.csv": "49b803847985a26dec5244c08c58e9c9fdabc2d2893044d5ebfe71c10ae6b5b0",
+    "VTBR_5m.csv": "878d01b48b7882d4008d4a2559a52a73760a08d31cd50d88272ee7367ee059c9"
+  },
+  "is_end": "2026-10-20 17:45:00+03:00",
+  "lookahead_policy": "Признаки на баре t используют только бары <= t (включая t). Целевая переменная использует только бары t+1..t+h и только внутри блока (continuity_id, segment): окно, пересекающее границу блока или IS/VAL/OOS, исключается (по аналогии с event_study Stage 2). ATR(t) — Wilder на закрытых барах <= t. Нормализация признаков объёма/волатильности — скользящие окна из прошлых баров (сдвиг на 1 перед rolling). Будущие High/Low используются ТОЛЬКО как отдельные диагностические метрики MFE/MAE (max favorable/adverse excursion), никогда как признаки.",
+  "n_hypotheses": {
+    "sequence": 210,
+    "tercile": 2520,
+    "univariate": 1260
+  },
+  "note": "Correction 02: wild cluster bootstrap p-value (WCU Rademacher), continuity-safe blocks, SHA256 seeds",
+  "period": [
+    "2026-09-14 10:00:00+03:00",
+    "2026-11-13 22:55:00+03:00"
+  ],
+  "segments": {
+    "is": 0.6,
+    "oos": 0.2,
+    "val": 0.2
+  },
+  "selection_flow": [
+    "1. IS (0.6 периода, хронологически первый): разведка — все семейства, BH/FDR внутри семейства; кандидаты = q<0.10 И lift точечно>1 И нижняя граница lift-CI>1.10 И n_event>=50.",
+    "2. VAL (следующие 0.2): кандидаты IS переоцениваются с ТЕМИ ЖЕ точками разбиения (IS terciles); выживают совпадающие по знаку с q<0.10.",
+    "3. OOS (последние 0.2): финальная оценка выживших, БЕЗ какого-либо пересмотра признаков/порогов/правил; результат фиксируется как есть."
+  ],
+  "stage5_version": "stage5-correction02-1.0.0",
+  "stats": {
+    "bootstrap": {
+      "block_dates": 5,
+      "method": "date_block",
+      "n_replicates": 2000,
+      "seed_base": 20261117
+    },
+    "ci_policy": {
+      "block_dates": 5,
+      "block_justification": "максимальное окно признаков 50 баров ~ 1 торговый день; режимы объёма/волатильности сохраняются между соседними днями; блок из 5 торговых дней покрывает эту память; чувствительность к {2, 5, 10} — обязательна (ci_sensitivity)",
+      "method": "date_block_bootstrap",
+      "min_distinct_dates": 30,
+      "n_replicates": 2000,
+      "null_exclusion": "подтверждение запрещено, если CI накрывает null",
+      "p_calibration": "синтетика AR(1) rho=0.9, кластеризованные события, 150 симуляций: rejection rate 0.120 при alpha=0.10 (наивный z-test 0.467, recentered percentile bootstrap 0.207) — см. verify_stage5_correction02.py",
+      "p_implementation": "stats_tools.wild_cluster_pvalue; B=2000; seed = bootstrap_seed(freeze|кандидат|oos_wild|block)",
+      "p_limits": "приближённый метод; валиден асимптотически по числу кластеров; при < 30 дат статус insufficient_blocks и подтверждение запрещено; метод НЕ гарантирует точную калибровку при сильной гетероскедастичности кластеров",
+      "p_method": "wild_cluster_bootstrap_rademacher_wcu_two_sided",
+      "p_null_hypothesis": "H0: сдвига распределения признака между событием и контролем нет (univariate: разность средних = 0; tercile/sequence: p_group - p_base = 0, эквивалент lift = 1). Размер эффекта вердикта (Cliff's delta / lift) остаётся как зафиксировано; тестовая статистика линейна для кластерно-робастной дисперсии. H0 распределения аппроксимируется wild cluster bootstrap: вклады наблюдений суммируются по кластерам (целые торговые даты в одном block_id = continuity|segment), веса Радемахера w_d = +/-1 на кластер, рецентрирование delta* - mean(delta*), p = (1 + #{|delta*_w - mean| >= |t_obs|}) / (B + 1)",
+      "required_for_confirmation": true,
+      "seed": "SHA256(freeze|ключ кандидата|тикер|метод|размер блока) — полностью детерминирован, без встроенного Python hash()",
+      "sensitivity_block_dates": [
+        2,
+        5,
+        10
+      ],
+      "statistic": "univariate: Cliff's delta (null=0); tercile/sequence: lift (null=1)",
+      "unit": "(ticker, trading_date) — все бары даты перемещаются вместе"
+    },
+    "confirm_lift_point": 1.25,
+    "control_definition": "наблюдение без сильного движения при том же пороге: up=False И dn=False (|r_atr| < thr)",
+    "correction_method": "BH/FDR (research.robustness.benjamini_hochberg), alpha=0.10",
+    "economic_thresholds_frozen": "min_abs_delta=0.05 (delta), confirm_lift_point=1.25 (lift) — зафиксированы в Stage 5 до OOS и не меняются Correction 01",
+    "families": [
+      "univariate",
+      "tercile",
+      "sequence"
+    ],
+    "fdr_q": 0.1,
+    "hypothesis_families": {
+      "OOS_C": "OOS final: все VAL-выжившие (селекция), m=n_survivors, BH q<0.10 — участвует в verdict",
+      "S_IS": "sequence IS screen: шаблон(7) x 5 x 3 x 2, m=210, BH q<0.10",
+      "T_IS": "tercile IS screen: признак(42) x горизонт(5) x порог(3) x направление(2) x сторона(2), m=2520, BH q<0.10",
+      "U_IS": "univariate IS screen: признак(42) x горизонт(5) x порог(3) x направление(2), m=1260, BH q<0.10",
+      "VAL_C": "VAL confirmation: все IS-кандидаты (селекция), m=n_candidates, BH q<0.10"
+    },
+    "min_abs_delta": 0.05,
+    "min_group_n_control": 200,
+    "min_group_n_event": 50,
+    "min_lift_ci_lower": 1.1,
+    "min_tickers_agree": 4,
+    "missing_stat_policy": "любая отсутствующая/нечисловая статистика (oos q, CI, эффект) запрещает подтверждение -> категория Недостаточно данных",
+    "tercile_source": "is_pooled",
+    "ticker_scope": "universal_5of5 | multi_4of5 | single_ticker — подпись повторяемости (§6)",
+    "verdict_rules_v5": [
+      "1. Недостаточно данных: oos n_event<50 ИЛИ n_control<200 ИЛИ любая обязательная статистика отсутствует/не числовая (oos q, CI, эффект).",
+      "2. Подтверждённая (Correction 02): val_pass И oos_q<0.10, где q рассчитан BH по block-based p-value (recentered date-block bootstrap, p_status=ok) семейства OOS_C, И точечный эффект >= порога И знак эффекта совпадает IS->VAL->OOS И date-block bootstrap CI (B=2000, блок 5 дат) НЕ накрывает null И согласие знака >= 4 из 5 тикеров.",
+      "3. Нестабильная: согласие < 4 тикеров или смена знака между VAL и OOS.",
+      "4. Перспективная: val_pass и точечный эффект >= порога на IS и VAL, но OOS-условия (q/CI) не выполнены.",
+      "5. Не подтверждено: остальные."
+    ],
+    "z_alpha": 1.959963985
+  },
+  "thresholds_atr": [
+    1.5,
+    2.0,
+    2.5
+  ],
+  "tickers": [
+    "GAZP",
+    "LKOH",
+    "ROSN",
+    "SBER",
+    "VTBR"
+  ],
+  "val_end": "2026-11-01 20:20:00+03:00"
+}

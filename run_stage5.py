@@ -22,6 +22,7 @@ import numpy as np
 import pandas as pd
 
 from research.pattern_discovery import config5
+from research.pattern_discovery.stats_tools import benjamini_hochberg
 from research.pattern_discovery.analysis import (
     ScreenResult, bootstrap_oos_candidates, classify_verdicts,
     evaluate_candidate, per_ticker_bootstrap_ci, screen_sequence,
@@ -138,17 +139,24 @@ def main(argv=None) -> int:
     freeze = config5.freeze_sha()
     boot_df = pd.DataFrame()
     if len(survivors) and len(oos_res):
-        print("Stage 5 Correction 01: date-block bootstrap CI (B=2000, блок 5 дат) "
-              "для всех OOS-кандидатов + чувствительность {2,10}...")
+        print("Stage 5 Correction 02: date-block bootstrap CI + block-based "
+              "p-value (B=2000, блок 5 дат) для всех OOS-кандидатов...")
         boot_df = bootstrap_oos_candidates(frame.bars, tgt, survivors_eval, cuts,
                                            freeze)
         key_cols = ["family", "feature", "side", "horizon", "threshold_atr",
                     "direction"]
-        oos_res = oos_res.merge(boot_df[key_cols + ["boot_lo", "boot_hi",
-                                                    "boot_empty", "boot_B",
-                                                    "boot_block_dates",
-                                                    "boot_null"]],
+        p_cols = ["boot_lo", "boot_hi", "boot_empty", "boot_B",
+                  "boot_block_dates", "boot_null", "t_obs", "p_value_block",
+                  "p_n_units", "p_method", "p_B",
+                  "p_block_dates", "p_seed", "p_stat_wild", "p_status"]
+        oos_res = oos_res.merge(boot_df[key_cols + p_cols],
                                 on=key_cols, how="left")
+        # Correction 02: BH/FDR семейства OOS_C по BLOCK-BASED p-values.
+        # Имя колонки сохраняем q_value_fdr: classify_verdicts добавляет
+        # префикс oos_ и вердикт читает oos_q_value_fdr (теперь блоковый).
+        oos_res["q_value_fdr_naive"] = oos_res["q_value_fdr"]
+        oos_res["q_value_fdr"] = benjamini_hochberg(
+            oos_res["p_value_block"].tolist())
         verdicts = classify_verdicts(val_res, oos_res, pt_oos, freeze)
     else:
         verdicts = pd.DataFrame()
@@ -207,6 +215,11 @@ def main(argv=None) -> int:
         print(f"  сравнение с {args.compare_dir}: "
               f"{int((comparison['old_verdict'] != comparison['new_verdict']).sum())} "
               f"из {len(comparison)} вердиктов изменились")
+        pt_cmp = build_per_ticker_comparison(Path(args.compare_dir), pt_boot)
+        if len(pt_cmp):
+            write_csv(pt_cmp, out_dir / "per_ticker_ci_comparison_vs_history.csv")
+            print(f"  per-ticker CI сравнение: {len(pt_cmp)} строк, "
+                  f"изменилось: {int(pt_cmp['ci_changed'].sum())}")
     write_json_strict({"reports": frame.reports, "n_hypotheses": config5.N_HYPOTHESES,
                        "hypothesis_families": config5.STATS["hypothesis_families"]},
                       out_dir / "pipeline_reports.json")
@@ -217,6 +230,27 @@ def main(argv=None) -> int:
                       out_dir / "run_manifest.json")
     print(f"Stage 5 ГОТОВО за {elapsed:.1f} с -> {out_dir}")
     return 0
+
+
+def build_per_ticker_comparison(old_dir: Path,
+                                pt_boot: pd.DataFrame) -> pd.DataFrame:
+    """Per-ticker bootstrap CI: Correction 01 vs Correction 02 (ТЗ §8)."""
+    op = old_dir / "finalists_per_ticker_bootstrap_oos.csv"
+    if not op.exists() or not len(pt_boot):
+        return pd.DataFrame()
+    old = pd.read_csv(op)
+    old["side"] = old["side"].fillna("")
+    new = pt_boot.copy()
+    new["side"] = new["side"].fillna("")
+    key = ["family", "feature", "side", "horizon", "threshold_atr",
+           "direction", "ticker"]
+    m = old.set_index(key).join(new.set_index(key), how="outer",
+                                lsuffix="_c01", rsuffix="_c02")
+    m = m.reset_index()
+    m["ci_changed"] = ((m["boot_lo_c01"] != m["boot_lo_c02"])
+                       | (m["boot_hi_c01"] != m["boot_hi_c02"]))
+    return m[[*key, "boot_lo_c01", "boot_hi_c01", "boot_lo_c02",
+              "boot_hi_c02", "ci_changed"]]
 
 
 def build_comparison(old_dir: Path, verdicts: pd.DataFrame) -> pd.DataFrame:
@@ -254,6 +288,11 @@ def build_comparison(old_dir: Path, verdicts: pd.DataFrame) -> pd.DataFrame:
             "old_boot_lo": prev_boot["boot_lo"] if prev_boot is not None else None,
             "old_boot_hi": prev_boot["boot_hi"] if prev_boot is not None else None,
             "new_boot_lo": r["oos_boot_lo"], "new_boot_hi": r["oos_boot_hi"],
+            "old_oos_q_method": "naive_mw_z_bh" if prev is not None else None,
+            "new_oos_q_method": r.get("oos_p_method", ""),
+            "old_p_value": prev["oos_p_value"] if prev is not None and "oos_p_value" in prev.index else None,
+            "new_p_value_block": r.get("oos_p_value_block"),
+            "new_p_status": r.get("oos_p_status", ""),
             "new_failed_criteria": r.get("failed_criteria", ""),
             "reason": ("нет в старом прогоне" if prev is None
                        else ("verdict совпал" if prev["verdict"] == r["verdict"]

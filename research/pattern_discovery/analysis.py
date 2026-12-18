@@ -16,7 +16,8 @@ import pandas as pd
 
 from . import config5
 from .stats_tools import (benjamini_hochberg, date_block_bootstrap, date_units,
-                          lift_ci_katz, mann_whitney_u, two_prop_z, wilson_ci)
+                          lift_ci_katz, mann_whitney_u, recentered_block_pvalue,
+                          two_prop_z, wild_cluster_pvalue, wilson_ci)
 
 CONT_FEATURES = config5.FEATURE_NAMES_BASE + config5.FEATURE_NAMES_S5
 BIN_FEATURES = config5.FEATURE_NAMES_BINARY
@@ -493,6 +494,23 @@ def candidate_seed(freeze: str, cand_row) -> int:
     return int(hashlib.sha256((freeze + "|" + key).encode("utf-8")).hexdigest()[:16], 16)
 
 
+def bootstrap_seed(freeze: str, cand_row, ticker: str = "",
+                   method: str = "date_block", block_dates: int = 5) -> int:
+    """Полностью детерминированный сид bootstrap (ТЗ Correction 02 §4).
+
+    SHA256(freeze|ключ кандидата|тикер|метод|размер блока) -> 60-битный int.
+    Не использует встроенный Python hash(); одинаковые входы дают одинаковый
+    seed, разные тикеры/кандидаты/конфигурации — разные seed; результат
+    одинаков во всех процессах и на любых платформах (PYTHONSEED не влияет).
+    """
+    import hashlib
+    key = "|".join(str(cand_row[k]) for k in ("family", "feature", "side",
+                                              "horizon", "threshold_atr",
+                                              "direction"))
+    payload = f"{freeze}|{key}|{ticker}|{method}|{block_dates}"
+    return int(hashlib.sha256(payload.encode("utf-8")).hexdigest()[:15], 16)
+
+
 def bootstrap_effect_ci(bars, tgt, segment, cand_row, sub_all,
                         cuts, n_replicates, block_dates, rng) -> Dict[str, float]:
     """Date-block bootstrap CI эффекта кандидата на сегменте OOS.
@@ -535,17 +553,23 @@ def bootstrap_effect_ci(bars, tgt, segment, cand_row, sub_all,
             if base_n == 0 or denom == 0:
                 return np.nan
             return p_g / (base_n / denom)
-    units, unit_tickers = date_units(sub["ticker"].to_numpy(),
-                                     pd.to_datetime(sub["timestamp"]))
+    units, unit_tickers, unit_cont = date_units(
+        sub["ticker"].to_numpy(), pd.to_datetime(sub["timestamp"]),
+        sub["block_id"].astype(str).to_numpy() if "block_id" in sub else None)
+    t_obs = float(stat(np.arange(len(sub))))
     reps = date_block_bootstrap(stat, units, unit_tickers, n_replicates,
-                                block_dates, rng)
+                                block_dates, rng, unit_cont)
     finite = reps[np.isfinite(reps)]
     if len(finite) == 0:
         return {"boot_lo": float("nan"), "boot_hi": float("nan"),
-                "boot_empty": int(n_replicates - len(finite))}
+                "boot_empty": int(n_replicates - len(finite)),
+                "t_obs": t_obs, "reps": reps,
+                "n_units": int(len(set(units.tolist())))}
     return {"boot_lo": float(np.quantile(finite, 0.025)),
             "boot_hi": float(np.quantile(finite, 0.975)),
-            "boot_empty": int(n_replicates - len(finite))}
+            "boot_empty": int(n_replicates - len(finite)),
+            "t_obs": t_obs, "reps": reps,
+            "n_units": int(len(set(units.tolist())))}
 
 
 def _candidate_sign_chain(r, univariate: bool) -> tuple:
@@ -610,6 +634,8 @@ def classify_verdicts(val_res: pd.DataFrame, oos_res: pd.DataFrame,
         required = ["oos_effect", "oos_q_value_fdr", "oos_boot_lo", "oos_boot_hi"]
         if not univariate:
             required += ["oos_lift"]
+        # Correction 02: block-based OOS p-value обязателен
+        required += ["oos_p_value_block"]
         ci_policy = stats["ci_policy"]
         if ci_policy.get("required_for_confirmation"):
             required += ["oos_boot_B", "oos_boot_block_dates"]
@@ -628,6 +654,11 @@ def classify_verdicts(val_res: pd.DataFrame, oos_res: pd.DataFrame,
             if float(r["oos_boot_B"]) < ci_policy["n_replicates"] \
                     or float(r["oos_boot_block_dates"]) != ci_policy["block_dates"]:
                 missing.append("boot_config_mismatch")
+        # статус пригодности блоковой оценки p-value
+        p_status = r.get("oos_p_status", None)
+        if p_status is None or (isinstance(p_status, float) and np.isnan(p_status)) \
+                or str(p_status) != "ok":
+            missing.append(f"p_status_{p_status}")
         if missing:
             rows.append({**r.to_dict(), "val_pass": np.nan,
                          "m_hypotheses_oos_c": m_oos, "alpha": alpha,
@@ -712,6 +743,46 @@ def classify_verdicts(val_res: pd.DataFrame, oos_res: pd.DataFrame,
     return pd.DataFrame(rows)
 
 
+def wild_test_contributions(sub: pd.DataFrame, cand_row, cut) -> tuple:
+    """Вклады наблюдений и наблюдаемая статистика для wild cluster bootstrap.
+
+    Тестируемая статистика (H0: сдвига распределения нет):
+      univariate: разность средних признака event − control;
+      tercile/sequence: prop_diff = p_group − p_base (эквивалент H0 lift=1).
+    Возвращает (contrib, t_obs, units) — единицы = (тикер, дата, block_id).
+    """
+    h_c = int(cand_row["horizon"])
+    thr_label = str(float(cand_row["threshold_atr"])).replace(".", "_")
+    event, control = _event_masks(sub, thr_label, cand_row["direction"])
+    units, _, _ = date_units(sub["ticker"].to_numpy(),
+                             pd.to_datetime(sub["timestamp"]),
+                             sub["block_id"].astype(str).to_numpy()
+                             if "block_id" in sub else None)
+    if cand_row["family"] == "univariate":
+        x = sub[cand_row["feature"]].to_numpy(float)
+        fin = np.isfinite(x)
+        m_ev = event & fin
+        m_ct = control & fin
+        n_ev, n_ct = int(m_ev.sum()), int(m_ct.sum())
+        if n_ev == 0 or n_ct == 0:
+            return None, float("nan"), units
+        t_obs = float(np.mean(x[m_ev]) - np.mean(x[m_ct]))
+        contrib = np.where(m_ev, x / n_ev, 0.0) - np.where(m_ct, x / n_ct, 0.0)
+        return contrib, t_obs, units
+    grp, contrast = _group_masks(sub, cand_row, cut)
+    if cand_row["family"] == "tercile":
+        denom = int(np.isfinite(sub[cand_row["feature"]].to_numpy(float)).sum())
+    else:
+        denom = int(sub[cand_row["feature"]].notna().sum())
+    n_g = int(grp.sum())
+    if n_g == 0 or denom == 0:
+        return None, float("nan"), units
+    e = event.astype(float)
+    contrib = e * (grp.astype(float) / n_g - 1.0 / denom)
+    t_obs = float(n_eg := (event & grp).sum()) / n_g - float(event.sum()) / denom
+    return contrib, t_obs, units
+
+
 def bootstrap_oos_candidates(bars, tgt, cand: pd.DataFrame, cuts: TercileCuts,
                              freeze: str) -> pd.DataFrame:
     """Bootstrap CI для ВСЕХ кандидатов на OOS (Correction 01, лимит снят).
@@ -726,18 +797,47 @@ def bootstrap_oos_candidates(bars, tgt, cand: pd.DataFrame, cuts: TercileCuts,
     for _, c in cand.iterrows():
         row = {k: c[k] for k in ("family", "feature", "side", "horizon",
                                  "threshold_atr", "direction")}
-        rng = np.random.default_rng(candidate_seed(freeze, c))
+        rng = np.random.default_rng(bootstrap_seed(freeze, c,
+                                                   method="ci_primary",
+                                                   block_dates=ci["block_dates"]))
         primary = bootstrap_effect_ci(bars, tgt, "oos", c, oos_matrix, cuts,
                                       ci["n_replicates"], ci["block_dates"], rng)
+        # Correction 02: OOS p-value — wild cluster bootstrap (даты = кластеры)
+        h_c = int(c["horizon"])
+        sub_f = oos_matrix[oos_matrix["horizon"] == h_c]
+        sub_t = sub_f[_thin_mask(sub_f, h_c)]
+        cut = cuts.get((c["feature"], h_c), (np.nan, np.nan))
+        contrib, t_w, units_w = wild_test_contributions(sub_t, c, cut)
+        B_w = ci["n_replicates"]
+        seed_w = bootstrap_seed(freeze, c, method="oos_wild",
+                                block_dates=ci["block_dates"])
+        if contrib is None or not np.isfinite(t_w):
+            p_val, n_units = float("nan"), int(len(set(units_w.tolist())))
+        else:
+            p_val, n_units, _ = wild_cluster_pvalue(contrib, units_w, B_w,
+                                                    seed_w, t_w)
         row.update({"boot_lo": primary["boot_lo"], "boot_hi": primary["boot_hi"],
                     "boot_empty": primary["boot_empty"],
                     "boot_B": ci["n_replicates"],
                     "boot_block_dates": ci["block_dates"],
-                    "boot_null": 0.0 if c["family"] == "univariate" else 1.0})
+                    "boot_null": 0.0 if c["family"] == "univariate" else 1.0,
+                    "t_obs": primary["t_obs"],
+                    "p_value_block": p_val,
+                    "p_n_units": n_units,
+                    "p_method": ci["p_method"],
+                    "p_B": B_w,
+                    "p_block_dates": ci["block_dates"],
+                    "p_seed": f"{seed_w:x}",
+                    "p_stat_wild": t_w,
+                    "p_status": ("ok" if n_units >= ci["min_distinct_dates"]
+                                 and np.isfinite(p_val)
+                                 else "insufficient_blocks")})
         for b in ci["sensitivity_block_dates"]:
             if b == ci["block_dates"]:
                 continue
-            rng_b = np.random.default_rng(candidate_seed(freeze, c) + b)
+            rng_b = np.random.default_rng(bootstrap_seed(freeze, c,
+                                                         method="ci_sens",
+                                                         block_dates=b))
             res_b = bootstrap_effect_ci(bars, tgt, "oos", c, oos_matrix, cuts,
                                         ci["n_replicates"], b, rng_b)
             row[f"boot_lo_b{b}"] = res_b["boot_lo"]
@@ -757,7 +857,9 @@ def per_ticker_bootstrap_ci(bars, tgt, cand: pd.DataFrame, cuts: TercileCuts,
             row = {k: c[k] for k in ("family", "feature", "side", "horizon",
                                      "threshold_atr", "direction")}
             row["ticker"] = ticker
-            rng = np.random.default_rng(candidate_seed(freeze, c) + hash(ticker) % 100000)
+            rng = np.random.default_rng(bootstrap_seed(freeze, c, ticker=ticker,
+                                                       method="per_ticker_ci",
+                                                       block_dates=block_dates))
             sub_all = oos_matrix[oos_matrix["ticker"] == ticker]
             res = bootstrap_effect_ci(bars, tgt, "oos", c, sub_all, cuts,
                                       n_replicates, block_dates, rng)

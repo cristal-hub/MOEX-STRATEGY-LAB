@@ -86,6 +86,8 @@ def _oos_row(**over):
            "lift_ci_low": 1.05, "wilson_low": 1.05,
            "boot_lo": 1.05, "boot_hi": 1.6, "boot_B": 2000,
            "boot_block_dates": 5, "boot_null": 1.0,
+           "p_value_block": 0.03, "p_status": "ok",
+           "p_method": "recentered_date_block_bootstrap_two_sided",
            "tickers_agree": 5, "n_event": 80, "n_control": 500}
     row.update(over)
     return row
@@ -161,6 +163,7 @@ class TestConfidenceIntervals:
                              "n_event": 80, "n_control": 500, "effect": -0.06,
                              "boot_lo": -0.12, "boot_hi": -0.02, "boot_B": 2000,
                              "boot_block_dates": 5, "boot_null": 0.0,
+                             "p_value_block": 0.03, "p_status": "ok",
                              "tickers_agree": 5}])
         v = classify_verdicts(val, oos, pd.DataFrame(), "deadbeef")
         assert v["oos_ci_ok"].iloc[0] == True  # noqa: E712
@@ -209,6 +212,7 @@ class TestConfidenceIntervals:
                              "n_event": 80, "n_control": 500, "effect": 0.06,
                              "boot_lo": 0.01, "boot_hi": 0.12, "boot_B": 2000,
                              "boot_block_dates": 5, "boot_null": 0.0,
+                             "p_value_block": 0.04, "p_status": "ok",
                              "tickers_agree": 5}])
         v = classify_verdicts(val, oos, pd.DataFrame(), "deadbeef")
         assert v["verdict"].iloc[0] == "Подтверждённая"
@@ -226,7 +230,7 @@ class TestTemporalDependence:
         ts = list(pd.date_range("2026-01-05 10:00", periods=6, freq="5min",
                                 tz="Europe/Moscow")) * 1
         tickers = ["GAZP"] * 6
-        units, tick_list = date_units(tickers, ts)
+        units, tick_list, _ = date_units(tickers, ts)
         assert len(set(units)) == 1  # одна дата = одна единица
 
     def test_different_dates_different_units(self):
@@ -234,14 +238,14 @@ class TestTemporalDependence:
                                 tz="Europe/Moscow"))
         ts += list(pd.date_range("2026-01-06 10:00", periods=3, freq="5min",
                                  tz="Europe/Moscow"))
-        units, _ = date_units(["GAZP"] * 6, ts)
+        units, _, _ = date_units(["GAZP"] * 6, ts)
         assert sorted(set(units)) == [0, 1]
 
     def test_continuity_gap_does_not_merge_units(self):
         # разные даты — разные единицы, гэп между ними ничего не склеивает
         ts = [pd.Timestamp("2026-01-05 18:35", tz="Europe/Moscow"),
               pd.Timestamp("2026-01-06 10:00", tz="Europe/Moscow")]
-        units, _ = date_units(["GAZP", "GAZP"], ts)
+        units, _, _ = date_units(["GAZP", "GAZP"], ts)
         assert units[0] != units[1]
 
     def test_segment_boundary_day_two_units(self, frame):
@@ -269,13 +273,13 @@ class TestTemporalDependence:
         rng = np.random.default_rng(777)
         vals = np.arange(60.0)
         stat = lambda idx: float(vals[idx].mean())  # noqa: E731
-        units, tickers = date_units(["GAZP"] * 60,
+        units, tickers, conts = date_units(["GAZP"] * 60,
                                     pd.date_range("2026-01-05", periods=60,
                                                   freq="5min", tz="Europe/Moscow"))
         r1 = date_block_bootstrap(stat, units, tickers, 30, 5,
-                                  np.random.default_rng(777))
+                                  np.random.default_rng(777), conts)
         r2 = date_block_bootstrap(stat, units, tickers, 30, 5,
-                                  np.random.default_rng(777))
+                                  np.random.default_rng(777), conts)
         assert np.array_equal(r1, r2)
 
 
@@ -424,10 +428,10 @@ class TestIntegration:
             ts += list(pd.date_range("2026-01-05", periods=rows_per_day,
                                      freq="5min", tz="Europe/Moscow")
                        + pd.Timedelta(days=d))
-        units, tickers = date_units(["GAZP"] * n, ts)
+        units, tickers, conts = date_units(["GAZP"] * n, ts)
         stat = lambda idx: float(x[idx].mean())  # noqa: E731
         reps_block = date_block_bootstrap(stat, units, tickers, 500, 5,
-                                          np.random.default_rng(1))
+                                          np.random.default_rng(1), conts)
         # iid: каждая строка независимо
         reps_iid = np.array([float(x[rng.integers(0, n, n)].mean())
                              for _ in range(500)])
