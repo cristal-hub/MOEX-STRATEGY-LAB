@@ -1,0 +1,20 @@
+{
+  "base_delivery_sha256": "335b02b56884fc8b6422c9f926011b3da9a5d305cc5e40cf13c9e6042c0f509a",
+  "files": {
+    "RESUME_C06.md": "2fe768e2c24c45d76cd5715b64e4da7e9bc57c162d414beb304d781cfdb13231",
+    "STAGE5_CORRECTION_06_1_REPORT.md": "e741624183d7e25a8ff65a5a388f57be37d33920a09f1e46882173ad178a97c6",
+    "STAGE5_CORRECTION_06_1_VALIDATION.md": "8a628b8198616c6a477e35a928dda26486f7b9152bf090d882207b7df9eced1e",
+    "STAGE5_CORRECTION_06_PROVENANCE_REPORT.md": "923faf8c35022d10d051ef96c2dc0ec762467cd09de164784b7bfb505277569f",
+    "STAGE5_CORRECTION_06_REPORT.md": "9c5d95110ccf7203ca0c001781bac0a0c3c43fb18e6f9011de9cf20d3d4dfcd1",
+    "STAGE5_CORRECTION_06_SCALING_READINESS.md": "df891c8ab99c29c012ec6a19eb03f14f72657668e54d420b2e1832c25005870c",
+    "STAGE5_CORRECTION_06_VALIDATION.md": "185317ca060a3a74dee63e58ddb57aba7ee27efa210c74d9b8471f729ffdf576",
+    "reports/stage5/S5_e80362dd2c03/run_manifest_provenance_addendum.json": "c395dfdbef22644db32368c99d73f41c2c6900e3987bdfac6c8dd708fc2e58b8",
+    "research/pattern_discovery/analysis.py": "562013ecfdfb620480014df8530b3a2df697be77872b9abdbe7a39f2deedf144",
+    "tests/test_correction01.py": "f9374b00db2de52a5f426c75ec084748bb5c829078c39d46f56578b23f15e26c",
+    "tests/test_correction02.py": "29e49f44ec7a412a16ec4310632824bc395c6021b8fd589720d3a2ed2e4622cb",
+    "tests/test_correction06.py": "dbb6cf6dba193ec64551d35f6d908963cce85513332eab310feec52a3a1d6610",
+    "tests/test_pattern_discovery.py": "dec7e639e0fccb023d3e8bb7ed997f8eae3b12f3fdf07f38537e2ba3af9086d9",
+    "verify_stage5_correction06.py": "5d01891d3f6296592cfbc8a725b5360614f7d73bdda937549ce1c52026eafb08"
+  },
+  "schema": "stage5-correction-06-1-sha256-manifest"
+}

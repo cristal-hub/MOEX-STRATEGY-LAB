@@ -154,13 +154,17 @@ class TestOOSCFamily:
                              "n_event": 80, "n_control": 500,
                              "effect": 0.4}])
         oos_ok = pd.DataFrame([{**base, "stage": "oos", "is_sign": 1.0,
-                                "is_effect": 1.4, "q_value_fdr": 0.03,
+                                "is_effect": 1.4, "q_value_fdr": 0.02,
+                                "q_value_fdr_bh": 0.02,
                                 "lift": 1.4, "effect": 0.4,
                                 "boot_lo": 1.05, "boot_hi": 1.6,
                                 "boot_B": 2000, "boot_block_dates": 5,
                                 "boot_null": 0.0, "p_value_block": 0.02,
-                                "p_status": "ok", "p_n_calendar_dates": 90, "p_n_event_dates": 15, "p_n_control_dates": 75, "p_n_event_dates": 15, "p_n_control_dates": 75,
-                  "p_method": "panel_block_pairs_bootstrap_two_sided", "tickers_agree": 5,
+                                "p_status": "ok", "p_n_calendar_dates": 90,
+                                "p_n_event_dates": 15, "p_n_control_dates": 75,
+                                "p_n_permutation_units": 90,
+                                "p_method": "panel_permutation_pvalue_within_date",
+                                "tickers_agree": 5,
                                 "n_event": 80, "n_control": 500}])
         oos_bad = oos_ok.copy()
         oos_bad.loc[0, "p_status"] = "insufficient_blocks"

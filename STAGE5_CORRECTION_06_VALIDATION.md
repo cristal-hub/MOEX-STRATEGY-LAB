@@ -15,17 +15,22 @@ RESEARCH ONLY · без сети. Дата: 2026-12-19. Статус: **ПРОЙ
 | BH: NaN-исключение (m_valid), пустое семейство, m=1, связи | PASS |
 | BY: ручная формула c(m), p=0→q=0, связи | PASS |
 | Fail-closed негативы: подмена p_method/ci_method/correction_method/alpha_screen/alpha_oos/min_dates/min_perm_units/min_n_event → Stage5Error | PASS (8 кейсов) |
+| Нечисловая q-колонка не роняет пересчёт BY/BH, попадает в q_recalc_mismatch | PASS (фикс 06.1) |
 
 `verify_stage5_correction06.py`: **69/69 проверок PASS** (группы A–K,
 включая артефакты прогона `S5_e80362dd2c03`).
 
 ## 2. Тесты pytest
 
-* `tests/test_correction06.py`: 24 теста PASS (method_spec привязки,
+* `tests/test_correction06.py`: 41 собираемых теста PASS (pytest
+  --collect-only; метод_spec привязки,
   fail-closed негативы, вердикты v6, q fail-closed пересчёт, BH/BY,
   точная перестановка, MC-механика, Wilson 0/250=0.015133,
   объём-независимость, детерминизм между процессами);
 * `tests/test_correction05.py`: 33 теста PASS (регрессия);
+* полный набор лаборатории: **497 собрано / 497 passed / 0 failed /
+  0 skipped**, 52.5 с; повторно с `-W error::FutureWarning` —
+  **497/497, exit 0** (Linux, Python 3.12.16, pytest 9.0.2);
 * воспроизводимость между процессами: перестановочный p и MC-ячейка —
   идентичны в отдельных процессах (`python -I`, случайный PYTHONHASHSEED).
 

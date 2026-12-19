@@ -1,9 +1,10 @@
 """Correction 06: тесты единой спецификации метода (ТЗ §1/§5/§8/§11).
 
-26 тестов: привязки method_spec, fail-closed негативы, вердикты v6
-(alpha/alpha_screen, запрет univariate), fail-closed q-пересчёт, BH/BY
-формулы, полный перебор перестановок, MC-гейты и Wilson, детерминизм
-между процессами.
+41 собираемых теста (pytest --collect-only): привязки method_spec,
+fail-closed негативы, вердикты v6 (alpha/alpha_screen, запрет univariate
+и sequence через families_confirmation_banned), fail-closed q-пересчёт
+(включая нечисловые q-колонки), BH/BY формулы, полный перебор
+перестановок, MC-гейты и Wilson, детерминизм между процессами.
 """
 from __future__ import annotations
 

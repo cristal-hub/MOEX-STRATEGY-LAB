@@ -79,15 +79,19 @@ def _val_row(**over):
 
 
 def _oos_row(**over):
+    # Correction 06: q_value_fdr_bh обязательна (fail-closed пересчёт BY/BH),
+    # p_method — точный перестановочный тест внутри дат
     row = {"family": "tercile", "feature": "f", "side": "high", "horizon": 3,
            "threshold_atr": 2.0, "direction": "up", "stage": "oos",
            "is_sign": 1.0, "is_effect": 1.4, "sign_mode": 1.0,
-           "q_value_fdr": 0.03, "lift": 1.4, "effect": 0.4,
+           "q_value_fdr": 0.03, "q_value_fdr_bh": 0.03, "lift": 1.4,
+           "effect": 0.4,
            "lift_ci_low": 1.05, "wilson_low": 1.05,
            "boot_lo": 1.05, "boot_hi": 1.6, "boot_B": 2000,
            "boot_block_dates": 5, "boot_null": 0.0,
            "p_value_block": 0.03, "p_status": "ok",
-           "p_method": "panel_block_pairs_bootstrap_two_sided",
+           "p_method": "panel_permutation_pvalue_within_date",
+           "p_n_permutation_units": 90,
                              "p_n_calendar_dates": 90, "p_n_event_dates": 15, "p_n_control_dates": 75,
            "tickers_agree": 5, "n_event": 80, "n_control": 500}
     row.update(over)
@@ -109,12 +113,16 @@ class TestOOSClassification:
         assert v["oos_q_ok"].iloc[0] == True  # noqa: E712
 
     def test_oos_q_above_alpha_cannot_confirm(self):
-        v = _classify(oos_over={"q_value_fdr": 0.3916429347})
+        v = _classify(oos_over={"q_value_fdr": 0.3916429347,
+                            "q_value_fdr_bh": 0.3916429347,
+                            "p_value_block": 0.3916429347})
         assert v["verdict"].iloc[0] != "Подтверждённая"
         assert "oos_q>=alpha" in v["failed_criteria"].iloc[0]
 
     def test_oos_q_equal_alpha_cannot_confirm(self):
-        v = _classify(oos_over={"q_value_fdr": 0.10})
+        v = _classify(oos_over={"q_value_fdr": 0.10,
+                            "q_value_fdr_bh": 0.10,
+                            "p_value_block": 0.10})
         assert v["verdict"].iloc[0] != "Подтверждённая"
         assert "oos_q>=alpha" in v["failed_criteria"].iloc[0]
 
@@ -149,27 +157,38 @@ class TestConfidenceIntervals:
         assert v["oos_ci_ok"].iloc[0] == True  # noqa: E712
 
     def test_ci_fully_below_null_for_negative_effect_confirms(self):
-        # univariate: отрицательная дельта, CI целиком ниже null=0
-        val = pd.DataFrame([{"family": "univariate", "feature": "f", "side": "",
+        # univariate: отрицательная дельта, CI целиком ниже null=0:
+        # ci_ok подтверждает CI-логику для отрицательных эффектов;
+        # вердикт подтверждения univariate ЗАПРЕЩЁН политикой Correction 06
+        # (families_confirmation_banned) — assert ниже проверяет запрет
+        val = pd.DataFrame([{"family": "univariate", "feature": "f",
+                             "side": "",
                              "horizon": 3, "threshold_atr": 2.0,
                              "direction": "down", "stage": "val",
                              "is_sign": -1.0, "is_effect": -0.08,
                              "sign_mode": -1.0, "q_value_fdr": 0.01,
                              "n_event": 80, "n_control": 500, "effect": -0.07}])
-        oos = pd.DataFrame([{"family": "univariate", "feature": "f", "side": "",
+        oos = pd.DataFrame([{"family": "univariate", "feature": "f",
+                             "side": "",
                              "horizon": 3, "threshold_atr": 2.0,
                              "direction": "down", "stage": "oos",
                              "is_sign": -1.0, "is_effect": -0.08,
                              "sign_mode": -1.0, "q_value_fdr": 0.04,
+                             "q_value_fdr_bh": 0.04,
                              "n_event": 80, "n_control": 500, "effect": -0.06,
                              "boot_lo": -0.12, "boot_hi": -0.02, "boot_B": 2000,
                              "boot_block_dates": 5, "boot_null": 0.0,
-                             "p_value_block": 0.03, "p_status": "ok", "p_n_calendar_dates": 90, "p_n_event_dates": 15, "p_n_control_dates": 75, "p_n_event_dates": 15, "p_n_control_dates": 75,
-                  "p_method": "panel_block_pairs_bootstrap_two_sided",
+                             "p_value_block": 0.04, "p_status": "ok",
+                             "p_n_calendar_dates": 90, "p_n_event_dates": 15,
+                             "p_n_control_dates": 75,
+                             "p_n_permutation_units": 90,
+                             "p_method": "panel_permutation_pvalue_within_date",
                              "tickers_agree": 5}])
         v = classify_verdicts(val, oos, pd.DataFrame(), "deadbeef")
         assert v["oos_ci_ok"].iloc[0] == True  # noqa: E712
-        assert v["verdict"].iloc[0] == "Подтверждённая"
+        assert "family_method_not_validated_univariate" \
+            in v["failed_criteria"].iloc[0]
+        assert v["verdict"].iloc[0] != "Подтверждённая"
 
     def test_ci_includes_null_cannot_confirm(self):
         # Correction 03: CI в шкале prop_diff, null=0
@@ -202,21 +221,28 @@ class TestConfidenceIntervals:
         v = _classify(oos_over={"boot_block_dates": 7})
         assert v["verdict"].iloc[0] == "Недостаточно данных"
 
-    def test_univariate_ci_null_is_zero(self):
-        val = pd.DataFrame([{"family": "univariate", "feature": "f", "side": "",
+    def test_ci_null_is_zero(self):
+        # Correction 06: проверка переведена с univariate на tercile
+        # (univariate лишён права подтверждений; суть — null=0 в CI)
+        val = pd.DataFrame([{"family": "tercile", "feature": "f", "side": "",
                              "horizon": 3, "threshold_atr": 2.0, "direction": "up",
-                             "stage": "val", "is_sign": 1.0, "is_effect": 0.08,
+                             "stage": "val", "is_sign": 1.0, "is_effect": 1.08,
                              "sign_mode": 1.0, "q_value_fdr": 0.01,
+                             "lift": 1.4, "lift_ci_low": 1.05,
+                             "wilson_low": 1.1,
                              "n_event": 80, "n_control": 500, "effect": 0.07}])
-        oos = pd.DataFrame([{"family": "univariate", "feature": "f", "side": "",
+        oos = pd.DataFrame([{"family": "tercile", "feature": "f", "side": "",
                              "horizon": 3, "threshold_atr": 2.0, "direction": "up",
-                             "stage": "oos", "is_sign": 1.0, "is_effect": 0.08,
+                             "stage": "oos", "is_sign": 1.0, "is_effect": 1.08,
                              "sign_mode": 1.0, "q_value_fdr": 0.04,
+                             "q_value_fdr_bh": 0.04,
                              "n_event": 80, "n_control": 500, "effect": 0.06,
                              "boot_lo": 0.01, "boot_hi": 0.12, "boot_B": 2000,
                              "boot_block_dates": 5, "boot_null": 0.0,
                              "p_value_block": 0.04, "p_status": "ok", "p_n_calendar_dates": 90, "p_n_event_dates": 15, "p_n_control_dates": 75, "p_n_event_dates": 15, "p_n_control_dates": 75,
-                  "p_method": "panel_block_pairs_bootstrap_two_sided",
+                  "p_n_permutation_units": 90,
+                  "p_method": "panel_permutation_pvalue_within_date",
+                  "lift": 1.4, "lift_ci_low": 1.05, "wilson_low": 1.05,
                              "tickers_agree": 5}])
         v = classify_verdicts(val, oos, pd.DataFrame(), "deadbeef")
         assert v["verdict"].iloc[0] == "Подтверждённая"
@@ -399,8 +425,9 @@ class TestIntegration:
         assert v["verdict"].notna().all()
         assert v["failed_criteria"].notna().all()
         assert (v["m_hypotheses_oos_c"] == 2).all()  # семейство OOS_C
-        assert (v["correction_method"] == "BH/FDR (research.robustness.benjamini_hochberg), alpha=0.10").all()
-        assert (v["alpha"] == 0.10).all()
+        # Correction 06: основной FDR — BY на alpha_oos_confirmation=0.05
+        assert (v["correction_method"].str.contains("BY")).all()
+        assert (v["alpha"] == 0.05).all()
 
     def test_statistics_properties_hold(self):
         # MW: разделённые выборки и связки — математические свойства

@@ -887,17 +887,24 @@ def classify_verdicts(val_res: pd.DataFrame, oos_res: pd.DataFrame,
     # строку q_recalc_mismatch -> Недостаточно данных (ТЗ §1.9).
     # ВАЖНО: до merge — колонка должна попасть в merged.
     if len(oo) and "oos_p_value_block" in oo.columns:
-        pb = oo["oos_p_value_block"].to_numpy(dtype=float)
+        # Correction 06.1: нечисловые значения (строка вместо float)
+        # приводятся к NaN, а не роняют пересчёт: NaN-сохранённая q при
+        # конечном p попадает в mismatch (fail-closed прочность);
+        # p_value_block также через to_numeric — NaN в BY исключается
+        pb = pd.to_numeric(oo["oos_p_value_block"], errors="coerce") \
+            .to_numpy(dtype=float)
         q_by = benjamini_yekutieli(pb)
         q_bh = bh_strict(list(pb))
 
         def _q_mismatch(saved, recalc):
-            saved = np.asarray(saved, dtype=float)
+            saved = pd.to_numeric(pd.Series(saved), errors="coerce") \
+                .to_numpy(dtype=float)
             recalc = np.asarray(recalc, dtype=float)
             mism = np.zeros(len(saved), dtype=bool)
             both = np.isfinite(saved) & np.isfinite(recalc)
             mism[both] |= np.abs(saved[both] - recalc[both]) > 1e-12
             mism[np.isfinite(recalc) & ~np.isfinite(saved)] = True
+            mism[~np.isfinite(recalc) & np.isfinite(saved)] = True
             return mism
 
         oo["q_recalc_mismatch"] = (

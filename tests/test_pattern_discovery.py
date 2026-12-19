@@ -323,8 +323,11 @@ class TestStatistics:
                   "boot_lo": wilson_lo, "boot_hi": oos_lift + 0.2,
                   "boot_B": 2000, "boot_block_dates": 5, "boot_null": 0.0,
                   "p_value_block": 0.03, "p_status": "ok",
-                  "p_method": "panel_block_pairs_bootstrap_two_sided",
-                             "p_n_calendar_dates": 90, "p_n_event_dates": 15, "p_n_control_dates": 75,
+                  "p_method": "panel_permutation_pvalue_within_date",
+                  "p_n_permutation_units": 90,
+                  "p_n_calendar_dates": 90, "p_n_event_dates": 15,
+                  "p_n_control_dates": 75,
+                  "q_value_fdr_bh": 0.03,
                   "tickers_agree": agree, "n_event": n_ev, "n_control": 500}
             return va, oo
         va0, oo0 = row(0.01, 1.4, 1.3, 1.05, 5, 80, 500)

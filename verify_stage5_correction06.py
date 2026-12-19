@@ -490,6 +490,8 @@ def main(argv=None) -> int:
                     help="пути к калибровочным CSV (можно несколько)")
     ap.add_argument("--fdr-csv", default=None)
     ap.add_argument("--power-dir", default=None)
+    # Correction 06.1: запуск в чистой среде без расчётных CSV (тест TestRepro)
+    ap.add_argument("--no-mc-csv", action="store_true")
     args = ap.parse_args(argv)
 
     print("verify_stage5_correction06 (Correction 06)")
@@ -500,8 +502,8 @@ def main(argv=None) -> int:
     check_continuity()
     check_masks_identity()
     check_fdr_formulas()
-    cal_csvs = list(args.cal_csv)
-    if not cal_csvs:
+    cal_csvs = [] if args.no_mc_csv else list(args.cal_csv)
+    if not args.no_mc_csv and not cal_csvs:
         # приоритет: финальный файл (с исправленным bar_clustering); сплиты
         # сырые — только если финального нет
         finals = ["/home/z/my-project/scripts/c06_calib/"
@@ -517,7 +519,7 @@ def main(argv=None) -> int:
                     cal_csvs.append(c)
     if cal_csvs:
         check_calibration_csv(cal_csvs)
-    fdr = args.fdr_csv
+    fdr = None if args.no_mc_csv else args.fdr_csv
     if not fdr:
         cand = Path("fdr_family_correction06.csv")
         if cand.exists():
@@ -528,7 +530,7 @@ def main(argv=None) -> int:
             fdr = str(c2) if c2.exists() else None
     if fdr:
         check_fdr_csv(Path(fdr))
-    if args.power_dir:
+    if args.power_dir and not args.no_mc_csv:
         check_power_csv(Path(args.power_dir))
     if args.run_dir:
         check_run_dir(Path(args.run_dir))
