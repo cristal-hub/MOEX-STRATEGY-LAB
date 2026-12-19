@@ -546,7 +546,8 @@ def panel_permutation_pvalue(st: dict, B: int, seed: int) -> tuple:
             eg = tgt[perms[:, :k]].sum(axis=1)          # EG*_d
             em = tgt.sum() - eg                          # EM*_d
             Tstat += eg / G - em / C
-    p = float((1 + int(np.sum(np.abs(Tstat) >= abs(T_obs)))) / (B + 1))
+    p = float((1 + int(np.sum(np.abs(Tstat) >= abs(T_obs)
+                              - 1e-9 * max(1.0, abs(T_obs))))) / (B + 1))
     return p, len(blocks)
 
 
@@ -647,3 +648,18 @@ def recentered_block_pvalue(reps: np.ndarray, t_obs: float,
     centered = r - np.mean(r)
     n_ge = int(np.sum(np.abs(centered) >= abs(t)))
     return float((n_ge + 1) / (len(r) + 1)), int(len(r)), n_ge
+
+
+# ------------------------------------- Correction 06: привязка идентификаторов
+# Каждый канонический идентификатор method_spec.py привязан к ФАКТИЧЕСКОЙ
+# функции через атрибут _method_id; validate_method_config() завершает
+# запуск ошибкой при любом расхождении конфигурации с фактом (fail-closed).
+
+panel_permutation_pvalue._method_id = \
+    "panel_permutation_pvalue_within_date"
+panel_block_bootstrap_contrast._method_id = \
+    "panel_sync_date_block_bootstrap_sufficient_stats"
+wild_cluster_pvalue._method_id = \
+    "wild_cluster_rademacher_by_date_diag"
+bh_strict._method_id = "BH"
+benjamini_yekutieli._method_id = "BY"

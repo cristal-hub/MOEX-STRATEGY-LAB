@@ -63,14 +63,18 @@ def clean_nan(obj):
 
 
 def write_json_strict(obj, path: Path) -> None:
-    """json.dumps с allow_nan=False после clean_nan; отказ вместо NaN в файле."""
+    """json.dumps с allow_nan=False после clean_nan; отказ вместо NaN в файле.
+
+    Correction 06: assert на подстроку 'NaN'/'Infinity' УБРАН — он
+    ложноположителен на легитимных текстовых полях (например, описание
+    гейта «NaN (insufficient_permutation_units)» в ci_policy), а защита
+    от NaN-ЗНАЧЕНИЙ уже обеспечивается allow_nan=False (ValueError при
+    любой float-NaN в структуре).
+    """
     payload = clean_nan(obj)
     path.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True,
                       allow_nan=False, default=_json_default)
-    # защита от тихой порчи: строка не должна содержать NaN/Infinity
-    assert "NaN" not in text and "Infinity" not in text, \
-        f"строгий JSON: недопустимые токены в {path}"
     path.write_text(text + "\n", encoding="utf-8")
 
 
@@ -78,6 +82,9 @@ def run_manifest(out_dir: Path, snapshot_id: str, snap: Dict, freeze: str,
                  input_hashes: Dict[str, str], elapsed_s: float,
                  peak_mem_mb: float, n_tickers: int, n_bars: int,
                  n_observations: int) -> Dict:
+    # Correction 06 (ТЗ §1.4): provenance.algorithms — канонические
+    # идентификаторы методов из method_spec.method_spec_dict()
+    from .method_spec import method_spec_dict
     # Correction 05 (ТЗ §8): git commit, формат отчётов, seed-политика
     commit = "unknown"
     try:
@@ -92,7 +99,8 @@ def run_manifest(out_dir: Path, snapshot_id: str, snap: Dict, freeze: str,
         "snapshot_id": snapshot_id,
         "freeze_sha256": freeze,
         "git_commit": commit,
-        "report_format_version": "stage5-reports-05",
+        "report_format_version": "stage5-reports-06",
+        "provenance": {"algorithms": method_spec_dict()},
         "input_hashes": input_hashes,
         "seed_policy": (
             "SHA256(freeze|candidate|method|block_dates[,ticker]) -> uint32; "

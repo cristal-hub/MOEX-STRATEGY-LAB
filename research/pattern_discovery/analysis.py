@@ -727,14 +727,21 @@ def candidate_panel_stats(sub: pd.DataFrame, cand_row, cut) -> dict:
 
 def panel_inference(st: dict, n_replicates: int, block_dates: int,
                     seed: int, min_calendar_dates: int) -> dict:
-    """Панельный вывод: синхронный wild p-value + block bootstrap CI.
+    """Панельный вывод: точный условный перестановочный p-value внутри дат
+    + панельный date-block bootstrap CI достаточных статистик (Correction 06).
 
-    Wild: один вес Радемахера на КАЛЕНДАРНУЮ дату для всех тикеров
-    (синхронные рыночные шоки не считаются независимыми), кластеры —
-    даты общей шкалы, |sum(w_d*C_d)| >= |point - null|, p=(1+#{})/(B+1).
+    p-value: метки event/contrast перемешиваются ВНУТРИ каждой активной
+    синхронной календарной даты (panel_permutation_pvalue_within_date);
+    временная структура признака и синхронность тикеров не разрушаются.
     CI: панельный date-block bootstrap достаточных статистик (блок не
-    пересекает continuity разрывы, переносит все тикеры даты вместе).
+    пересекает continuity разрывы, переносит все тикеры даты вместе) —
+    тот же estimand, что у p-value и эффекта.
+    Wild cluster по датам — ТОЛЬКО диагностический метод (в решения не
+    входит). validate_method_config вызывается перед КАЖДЫМ выводом
+    (fail-closed, ТЗ §1.10).
     """
+    from . import method_spec
+    method_spec.validate_method_config(config5.STATS)
     panel = st["panel"]
     D = len(panel["dates"])
     blocks = panel_blocks_from_cuts(panel["cut_before"], block_dates)
@@ -757,8 +764,21 @@ def panel_inference(st: dict, n_replicates: int, block_dates: int,
     res["p_n_control_dates"] = n_control_dates
     res["p_n_both_dates"] = n_both_dates
     res["p_n_neither_dates"] = n_neither_dates
-    if D < min_calendar_dates or n_event_dates < ci["min_event_dates"] \
-            or n_control_dates < ci["min_control_dates"] or not st.get("valid"):
+    # Correction 06: машино-читаемые причины несработавших гейтов данных
+    # (для data_sufficiency_diagnostics.csv; пусто = все гейты пройдены)
+    gate_reasons = []
+    if not st.get("valid"):
+        gate_reasons.append("estimand_invalid")
+    if D < min_calendar_dates:
+        gate_reasons.append(f"calendar_dates={D}<{min_calendar_dates}")
+    if n_event_dates < ci["min_event_dates"]:
+        gate_reasons.append(f"event_dates={n_event_dates}"
+                            f"<{ci['min_event_dates']}")
+    if n_control_dates < ci["min_control_dates"]:
+        gate_reasons.append(f"control_dates={n_control_dates}"
+                            f"<{ci['min_control_dates']}")
+    res["p_gate_reasons"] = ";".join(gate_reasons)
+    if gate_reasons:
         res.update({"p_value": float("nan"), "p_status": "insufficient_blocks",
                     "boot_lo": float("nan"), "boot_hi": float("nan"),
                     "boot_empty": n_replicates,
@@ -834,28 +854,59 @@ def _candidate_sign_chain(r, univariate: bool) -> tuple:
 
 def classify_verdicts(val_res: pd.DataFrame, oos_res: pd.DataFrame,
                       pt_oos: pd.DataFrame, freeze: str) -> pd.DataFrame:
-    """Вердикты v5 (Correction 01): OOS FDR + реальный CI в решении.
+    """Вердикты v6 (Correction 06): OOS FDR (BY, alpha=0.05) + реальный CI.
 
     Правила зафиксированы в config5.STATS["verdict_rules_v5"] ДО пересчёта:
-    1) Недостаточно данных — малые группы или отсутствующая статистика;
-    2) Подтверждённая — val_pass И oos_q<alpha (семейство OOS_C) И
-       точечный эффект >= порога И знак IS->VAL->OOS совпадает И
-       date-block bootstrap CI не накрывает null И согласие >=4/5 тикеров;
+    1) Недостаточно данных — малые группы или отсутствующая статистика
+       (каждая причина гейта — в failed_criteria и data_gate_reasons);
+    2) Подтверждённая — val_pass И oos_q<0.05, где q рассчитан BY
+       (основной метод, fail-closed пересчёт из p_value_block; BH —
+       сравнительный, в решении не участвует) И точечный эффект >= порога
+       И знак IS->VAL->OOS совпадает И date-block bootstrap CI не накрывает
+       null И согласие >=4/5 тикеров; подтверждение univariate гипотез
+       ЗАПРЕЩЕНО (METHOD_NOT_VALIDATED@0.05 по MC-калибровке, ТЗ §3);
     3) Нестабильная; 4) Перспективная; 5) Не подтверждено.
-    Каждая строка несёт family/m_hypotheses/correction_method/alpha
-    и список невыполненных критериев failed_criteria.
+    Каждая строка несёт family/m_hypotheses/correction_method/alpha (=0.05,
+    порог OOS_C) /alpha_screen (=0.10, порог IS/VAL screening) и список
+    невыполненных критериев failed_criteria.
     """
+    from .stats_tools import bh_strict
     stats = config5.STATS
-    alpha = stats["fdr_q"]
+    alpha = stats["alpha_oos_confirmation"]
+    alpha_screen = stats["alpha_screen"]
     key_cols = ["family", "feature", "side", "horizon", "threshold_atr",
                 "direction"]
     val = val_res.add_prefix("val_")
     oo = oos_res.add_prefix("oos_")
     val = val.rename(columns={"val_" + k: k for k in key_cols})
     oo = oo.rename(columns={"oos_" + k: k for k in key_cols})
+    m_oos = int(len(oo))
+    # Correction 06: fail-closed пересчёт q-колонок из p_value_block
+    # семейства OOS_C (основной BY; сравнительный BH). Расхождение
+    # сохранённой колонки с пересчётом (или NaN q при конечном p) помечает
+    # строку q_recalc_mismatch -> Недостаточно данных (ТЗ §1.9).
+    # ВАЖНО: до merge — колонка должна попасть в merged.
+    if len(oo) and "oos_p_value_block" in oo.columns:
+        pb = oo["oos_p_value_block"].to_numpy(dtype=float)
+        q_by = benjamini_yekutieli(pb)
+        q_bh = bh_strict(list(pb))
+
+        def _q_mismatch(saved, recalc):
+            saved = np.asarray(saved, dtype=float)
+            recalc = np.asarray(recalc, dtype=float)
+            mism = np.zeros(len(saved), dtype=bool)
+            both = np.isfinite(saved) & np.isfinite(recalc)
+            mism[both] |= np.abs(saved[both] - recalc[both]) > 1e-12
+            mism[np.isfinite(recalc) & ~np.isfinite(saved)] = True
+            return mism
+
+        oo["q_recalc_mismatch"] = (
+            _q_mismatch(oo["oos_q_value_fdr"], q_by)
+            | _q_mismatch(oo["oos_q_value_fdr_bh"], q_bh))
+    else:
+        oo["q_recalc_mismatch"] = True
     # stage НЕ ключ merge: у VAL/OOS он различается по определению
     merged = val.merge(oo, on=key_cols, how="inner", suffixes=("", "_o"))
-    m_oos = int(len(oo))
     # разброс эффекта и число тикеров — из per-ticker результатов OOS
     if len(pt_oos) and {"effect", "ticker", "stage"}.issubset(pt_oos.columns):
         spread = (pt_oos.drop(columns=["stage"])
@@ -873,7 +924,8 @@ def classify_verdicts(val_res: pd.DataFrame, oos_res: pd.DataFrame,
         univariate = r["family"] == "univariate"
         failed = []
         # 1) отсутствующая статистика
-        required = ["oos_effect", "oos_q_value_fdr", "oos_boot_lo", "oos_boot_hi"]
+        required = ["oos_effect", "oos_q_value_fdr", "oos_q_value_fdr_bh",
+                    "oos_boot_lo", "oos_boot_hi"]
         if not univariate:
             required += ["oos_lift"]
         # Correction 02: block-based OOS p-value обязателен
@@ -921,11 +973,26 @@ def classify_verdicts(val_res: pd.DataFrame, oos_res: pd.DataFrame,
                 missing.append("p_method_mismatch")
             if float(r["oos_boot_null"]) != 0.0:
                 missing.append("boot_null_mismatch")
+            # Correction 06: гейт числа перестановочных единиц
+            n_perm_u = r.get("oos_p_n_permutation_units", np.nan)
+            try:
+                if not np.isfinite(float(n_perm_u)) or float(n_perm_u) \
+                        < ci_policy["min_permutation_units"]:
+                    missing.append("insufficient_permutation_units")
+            except (TypeError, ValueError):
+                missing.append("insufficient_permutation_units")
+        # Correction 06: fail-closed сверка q-колонок с пересчётом
+        if bool(r.get("q_recalc_mismatch", False)):
+            missing.append("q_recalc_mismatch")
+        # машино-читаемые причины гейтов данных (diagnostics CSV)
+        data_gates = list(missing)
         if missing:
             rows.append({**r.to_dict(), "val_pass": np.nan,
                          "m_hypotheses_oos_c": m_oos, "alpha": alpha,
+                         "alpha_screen": alpha_screen,
                          "correction_method": stats["correction_method"],
                          "failed_criteria": ";".join(["missing:" + f for f in missing]),
+                         "data_gate_reasons": ";".join(data_gates),
                          "oos_point_ok": np.nan, "oos_sign_ok": np.nan,
                          "oos_ci_ok": np.nan, "oos_q_ok": np.nan,
                          "oos_agree_ok": np.nan, "ticker_scope": np.nan,
@@ -935,17 +1002,28 @@ def classify_verdicts(val_res: pd.DataFrame, oos_res: pd.DataFrame,
         n_ev_oos = r["oos_n_event"]
         n_ct_oos = r["oos_n_control"]
         if n_ev_oos < stats["min_group_n_event"] or n_ct_oos < stats["min_group_n_control"]:
+            gates_n = []
+            if n_ev_oos < stats["min_group_n_event"]:
+                gates_n.append(f"n_event={int(n_ev_oos)}<"
+                               f"{stats['min_group_n_event']}")
+            if n_ct_oos < stats["min_group_n_control"]:
+                gates_n.append(f"n_control={int(n_ct_oos)}<"
+                               f"{stats['min_group_n_control']}")
             rows.append({**r.to_dict(), "val_pass": np.nan,
                          "m_hypotheses_oos_c": m_oos, "alpha": alpha,
+                         "alpha_screen": alpha_screen,
                          "correction_method": stats["correction_method"],
                          "failed_criteria": "insufficient_n",
+                         "data_gate_reasons": ";".join(gates_n),
                          "oos_point_ok": np.nan, "oos_sign_ok": np.nan,
                          "oos_ci_ok": np.nan, "oos_q_ok": np.nan,
                          "oos_agree_ok": np.nan, "ticker_scope": np.nan,
                          "verdict": "Недостаточно данных"})
             continue
         # 3) строгие критерии подтверждения
-        val_pass = bool(r["val_q_value_fdr"] < alpha)
+        # VAL — screening-этап: BH при alpha_screen=0.10 (порог НИКОГДА не
+        # смешивается с порогом подтверждения OOS 0.05, ТЗ §1.6)
+        val_pass = bool(r["val_q_value_fdr"] < alpha_screen)
         if not val_pass:
             failed.append("val_q")
         if univariate:
@@ -967,8 +1045,9 @@ def classify_verdicts(val_res: pd.DataFrame, oos_res: pd.DataFrame,
         dir_sign, sign_ok, sign_flip = _candidate_sign_chain(r, univariate)
         if not sign_ok:
             failed.append("sign_chain")
-        # Correction 03: порог подтверждения с калибровочной поправкой
-        # (alpha_confirmed = alpha/1.7, зафиксирован в config5 ДО прогона)
+        # Correction 06: порог подтверждения = alpha_oos_confirmation (0.05,
+        # основной FDR — BY; validate_method_config гарантирует равенство
+        # ci_policy.alpha_confirmed == stats.alpha_oos_confirmation)
         alpha_conf = stats["ci_policy"]["alpha_confirmed"]
         q_ok = bool(r["oos_q_value_fdr"] < alpha_conf)
         if not q_ok:
@@ -989,7 +1068,17 @@ def classify_verdicts(val_res: pd.DataFrame, oos_res: pd.DataFrame,
         n_same = int(r.get("oos_tickers_agree", np.nan))
         scope = ("universal_5of5" if n_same == 5
                  else ("multi_4of5" if n_same == 4 else "single_ticker"))
-        if val_pass and q_ok and point_ok and sign_ok and ci_ok and agree_ok:
+        # Correction 06: подтверждения семейств из
+        # families_confirmation_banned ЗАПРЕЩЕНЫ (METHOD_NOT_VALIDATED@0.05
+        # по MC-калибровке 171 ячейки: univariate — overlapping fp=0.0710/
+        # upper=0.0886, unequal_vol fp=0.0600/upper=0.0765; sequence —
+        # overlapping fp=0.0940/upper=0.1137; tercile CALIBRATED@0.05).
+        banned = stats.get("families_confirmation_banned", ["univariate"])
+        family_ok = r["family"] not in banned
+        if not family_ok:
+            failed.append("family_method_not_validated_" + str(r["family"]))
+        if val_pass and q_ok and point_ok and sign_ok and ci_ok \
+                and agree_ok and family_ok:
             verdict = "Подтверждённая"
         elif (not agree_ok) or sign_flip:
             verdict = "Нестабильная закономерность"
@@ -1005,8 +1094,10 @@ def classify_verdicts(val_res: pd.DataFrame, oos_res: pd.DataFrame,
                 else "Не подтверждено"
         rows.append({**r.to_dict(), "val_pass": val_pass,
                      "m_hypotheses_oos_c": m_oos, "alpha": alpha,
+                     "alpha_screen": alpha_screen,
                      "correction_method": stats["correction_method"],
                      "failed_criteria": ";".join(failed) if failed else "",
+                     "data_gate_reasons": "",
                      "oos_point_ok": point_ok, "oos_sign_ok": sign_ok,
                      "oos_ci_ok": ci_ok, "oos_q_ok": q_ok,
                      "oos_agree_ok": agree_ok, "ticker_scope": scope,
@@ -1212,7 +1303,8 @@ def bootstrap_oos_candidates(bars, tgt, cand: pd.DataFrame, cuts: TercileCuts,
                     "p_seed": primary["p_seed"],
                     "p_estimand": st.get("estimand", ""),
                     "p_comparison": st.get("comparison", ""),
-                    "p_status": primary["p_status"]})
+                    "p_status": primary["p_status"],
+                    "p_gate_reasons": primary.get("p_gate_reasons", "")})
         row["n_blocks_primary"] = len(panel_blocks_from_cuts(
             st["panel"]["cut_before"], ci["block_dates"]))
         for b in ci["sensitivity_block_dates"]:
@@ -1228,7 +1320,18 @@ def bootstrap_oos_candidates(bars, tgt, cand: pd.DataFrame, cuts: TercileCuts,
             row[f"boot_lo_b{b}"] = res_b["boot_lo"]
             row[f"boot_hi_b{b}"] = res_b["boot_hi"]
         out.append(row)
-    return pd.DataFrame(out), cal_diag
+    oos_df = pd.DataFrame(out)
+    # Correction 06: q-колонки пересчитываются fail-closed из p_value_block
+    # (основной — BY, сравнительный — BH). NaN p исключаются bh_strict/
+    # benjamini_yekutieli по-своему: BY оставляет NaN как NaN, BH (strict)
+    # тоже; число валидных гипотез m_valid фиксируется ДО пересчёта.
+    if len(oos_df) and "p_value_block" in oos_df.columns:
+        from .stats_tools import benjamini_yekutieli, bh_strict
+        p_block = oos_df["p_value_block"].to_numpy(dtype=float)
+        oos_df["q_value_fdr"] = benjamini_yekutieli(p_block)
+        oos_df["q_value_fdr_bh"] = bh_strict(list(p_block))
+        oos_df["m_hypotheses_oos_c_valid"] = int(np.isfinite(p_block).sum())
+    return oos_df, cal_diag
 
 
 def per_ticker_bootstrap_ci(bars, tgt, cand: pd.DataFrame, cuts: TercileCuts,

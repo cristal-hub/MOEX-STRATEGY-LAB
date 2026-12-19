@@ -15,7 +15,7 @@ import copy
 import hashlib
 import json
 
-STAGE5_VERSION = "stage5-correction05-1.0.0"
+STAGE5_VERSION = "stage5-correction06-1.0.0"
 
 # ---------------------------------------------------------------- цели
 HORIZONS = [3, 6, 12, 24, 48]
@@ -26,7 +26,14 @@ ATR_PERIOD = 14  # Wilder, как в Stage 1/2 (config features.atr_period)
 STATS = {
     # семейства гипотез; BH/FDR внутри каждого семейства отдельно
     "families": ["univariate", "tercile", "sequence"],
-    "fdr_q": 0.10,
+    "fdr_q": 0.10,                          # синоним alpha_screen (IS/VAL)
+    # --- Correction 06: пороги разведены (ТЗ §1.3–1.6) -------------------
+    # alpha_screen=0.10 — порог IS/VAL screening (BH); он НИКОГДА не
+    # смешивается с порогом подтверждения OOS alpha_oos_confirmation=0.05
+    # (основной FDR — BY). В вердиктах это отдельные колонки alpha (=0.05)
+    # и alpha_screen (=0.10).
+    "alpha_screen": 0.10,
+    "alpha_oos_confirmation": 0.05,
     "tercile_source": "is_pooled",          # точки разбиения — только IS, все тикеры вместе
     "bootstrap": {
         "method": "date_block",             # единица ресэмплинга — торговая дата тикера
@@ -54,9 +61,23 @@ STATS = {
         "T_IS": "tercile IS screen: признак(42) x горизонт(5) x порог(3) x направление(2) x сторона(2), m=2520, BH q<0.10",
         "S_IS": "sequence IS screen: шаблон(7) x 5 x 3 x 2, m=210, BH q<0.10",
         "VAL_C": "VAL confirmation: все IS-кандидаты (селекция), m=n_candidates, BH q<0.10",
-        "OOS_C": "OOS final: все VAL-выжившие (селекция), m=n_survivors, BH q<0.10 — участвует в verdict",
+        "OOS_C": "OOS final: все VAL-выжившие (селекция), m=n_survivors, "
+                 "BY q<0.05 — основной метод в verdict (Correction 06); "
+                 "BH q<0.05 по тем же p — сравнительный, в решении не "
+                 "участвует",
     },
-    "correction_method": "BH/FDR (research.robustness.benjamini_hochberg), alpha=0.10",
+    "correction_method": "BY/FDR (stats_tools.benjamini_yekutieli: "
+                         "panel_permutation_pvalue_within_date), "
+                         "alpha_oos_confirmation=0.05; сравнительный: BH "
+                         "(stats_tools.bh_strict); screening IS/VAL: BH "
+                         "alpha_screen=0.10",
+    # --- Correction 06: семейства, лишённые права подтверждения ----------
+    # MC-калибровка 171 ячейки (calibration_correction06_final.csv, Wilson
+    # upper > допуска при n>=500 на alpha=0.05): univariate (overlapping
+    # fp=0.0710 upper=0.0886; unequal_vol fp=0.0600 upper=0.0765) и
+    # sequence (overlapping fp=0.0940 upper=0.1137) -> METHOD_NOT_VALIDATED.
+    # tercile: CALIBRATED@0.05 (право подтверждения сохраняется).
+    "families_confirmation_banned": ["univariate", "sequence"],
     # --- Correction 01: доверительный интервал как часть решения ---------
     "ci_policy": {
         "required_for_confirmation": True,   # без фактически рассчитанного CI подтверждение невозможно
@@ -75,42 +96,54 @@ STATS = {
         "min_calendar_dates": 30,
         "min_event_dates": 10,
         "min_control_dates": 10,
-        # Калибровочная поправка порога подтверждения (ЗАФИКСИРОВАНА до
-        # прогона по измерениям verify_stage5_correction03.py):
-        # measured FP@0.05 панельного block-pairs p-value = 0.084..0.103
-        # (номинал 0.10) на стресс-сценариях панели 5 тикеров ->
-        # alpha_confirmed = 0.10 / 2.0 = 0.05 (двойной запас консервативен)
-        "calibration_factor": 2.0,
+        "min_permutation_units": 2,   # Correction 06: гейт единиц перестановки
+        # Correction 06: порог подтверждения = alpha_oos_confirmation
+        # (основной FDR — BY при произвольной зависимости p; MC-калибровка
+        # 171 ячейки mc_inference_validation.py: tercile/sequence
+        # CALIBRATED@0.05, univariate METHOD_NOT_VALIDATED@0.05 —
+        # подтверждения univariate запрещены на рабочем пороге).
+        "calibration_factor": 1.0,
         "alpha_confirmed": 0.05,
-        # --- Correction 02: OOS p-value с учётом временной зависимости ---
-        "p_method": "panel_block_pairs_bootstrap_two_sided",
+        # --- Correction 06: OOS p-value — точная условная перестановка ---
+        "p_method": "panel_permutation_pvalue_within_date",
         "p_null_hypothesis": "H0: согласована с estimand гипотезы "
                              "(univariate: Cliff's delta = 0; tercile: "
                              "p_group - p_mid = 0; sequence: p_pattern - "
-                             "p_not_pattern = 0). P-value = панельный "
-                             "block-pairs bootstrap: ресэмплинг блоков из 5 "
-                             "последовательных общих календарных дат (все "
-                             "тикеры даты синхронно), статистика пересчитывается "
-                             "с собственными знаменателями реплики через "
-                             "достаточные статистики вкладов; "
-                             "p = (1 + #{|T* - mean(T*)| >= |estimand|})/(B+1)",
-        "p_implementation": "Correction 04: единая машина репликации "
-                            "panel_replicate_freq (реальные блоки из "
-                            "panel_blocks_from_cuts(cut_before, 5), частоты "
-                            "дат, без np.minimum-заполнения) + "
-                            "_panel_replica_contrast (все пары реплики, "
-                            "включая межблочные, с кратностями) для CI И "
-                            "p-value; control univariate = ~up & ~dn; "
-                            "B=2000; seed = SHA256(freeze|кандидат|oos_panel_wild)",
-        "p_calibration": "стресс-сценарии панели 5 тикеров (AR(1) 0/0.3/0.9, "
-                         "общий фактор, сочетание): FP@0.05 = 0.084..0.103 "
-                         "(номинал 0.10), FP@0.10 = 0.134..0.174 -> "
-                         "alpha_confirmed = alpha/2.0 = 0.05 "
-                         "(см. verify_stage5_correction03.py)",
-        "p_limits": "приближённый метод; условная аппроксимация H0; "
-                    "антиконсервативен при малом числе событийных кластеров "
-                    "-> гейты: >= 30 календарных дат, >= 10 событийных дат, "
-                    ">= 10 контрольных дат; ноль подтверждений допустим",
+                             "p_not_pattern = 0). P-value = точный "
+                             "условный перестановочный тест: метки "
+                             "event/contrast перемешиваются ВНУТРИ каждой "
+                             "активной синхронной календарной даты при "
+                             "фиксированных размерах групп; временная "
+                             "структура признака и синхронность тикеров "
+                             "не разрушаются; p = (1 + #{|T*| >= "
+                             "|T_obs|})/(B+1), T* — тот же estimand",
+        "p_implementation": "Correction 06: "
+                            "stats_tools.panel_permutation_pvalue "
+                            "(полная перестановка меток внутри дат: delta "
+                            "через z^T S z - z^T A по s-матрице g_rows, "
+                            "prop_diff через EG*/EM* по target-векторам "
+                            "дат); активные даты (есть обе группы) — "
+                            "перестановочные единицы; < 2 единиц -> NaN "
+                            "(insufficient_permutation_units, fail-closed); "
+                            "B=2000; seed = SHA256(freeze|кандидат|"
+                            "oos_panel_wild)",
+        "p_calibration": "MC-калибровка производственного симулятора "
+                         "mc_inference_validation.py (171 ячейка: 19 "
+                         "сценариев x 3 семейства x 3 alpha, пилот 250/"
+                         "extended 700/confirm 1500|1000, Wilson 90% CI): "
+                         "tercile/sequence PASS@0.05 -> CALIBRATED; "
+                         "univariate методологический FAIL@0.05 на 5 "
+                         "сценариях (FP 0.057..0.068, Wilson upper "
+                         "0.076..0.087 > 0.075) -> METHOD_NOT_VALIDATED, "
+                         "подтверждения univariate запрещены (см. "
+                         "STAGE5_CORRECTION_06_MONTE_CARLO_REPORT.md)",
+        "p_limits": "перестановочный тест точен только при условной "
+                    "обменяемости меток внутри дат; при её нарушении "
+                    "(кластеризация меток) валидность обеспечивается "
+                    "ЭМПИРИЧЕСКИ (MC по §3 METHOD_SPEC); гейты: >= 30 "
+                    "календарных дат, >= 10 событийных дат, >= 10 "
+                    "контрольных дат, >= 2 перестановочных единицы; "
+                    "ноль подтверждений допустим",
         "ci_method": "panel_sync_date_block_bootstrap_sufficient_stats",
         "ci_null_hypothesis": "CI относится к тому же estimand, что и "
                               "p-value и effect (delta / prop_diff), null=0",
@@ -125,14 +158,17 @@ STATS = {
     # --- вердикты (строгий порядок проверки) ----------------------------
     "verdict_rules_v5": [
         "1. Недостаточно данных: oos n_event<50 ИЛИ n_control<200 ИЛИ любая "
-        "обязательная статистика отсутствует/не числовая (oos q, CI, эффект).",
-        "2. Подтверждённая (Correction 03): val_pass И oos_q<0.10, где q "
-        "рассчитан BH по панельным wild p-value (синхронные календарные "
-        "даты, p_status=ok, >= min_calendar_dates дат) семейства OOS_C, И "
-        "точечный "
-        "эффект >= порога И знак эффекта совпадает IS->VAL->OOS И date-block "
-        "bootstrap CI (B=2000, блок 5 дат) НЕ накрывает null И согласие знака "
-        ">= 4 из 5 тикеров.",
+        "обязательная статистика отсутствует/не числовая (oos q, CI, эффект); "
+        "причина каждого гейта пишется в data_sufficiency_diagnostics.csv "
+        "(Correction 06).",
+        "2. Подтверждённая (Correction 06): val_pass И oos_q<0.05, где q "
+        "рассчитан BY (benjamini_yekutieli, fail-closed пересчёт из "
+        "panel_permutation_pvalue_within_date при p_status=ok, >= 30 "
+        "календарных дат, >= 2 перестановочных единицы) семейства OOS_C, И "
+        "точечный эффект >= порога И знак эффекта совпадает IS->VAL->OOS И "
+        "date-block bootstrap CI (B=2000, блок 5 дат) НЕ накрывает null И "
+        "согласие знака >= 4 из 5 тикеров; подтверждение univariate "
+        "гипотез ЗАПРЕЩЕНО (METHOD_NOT_VALIDATED@0.05 по MC-калибровке).",
         "3. Нестабильная: согласие < 4 тикеров или смена знака между VAL и OOS.",
         "4. Перспективная: val_pass и точечный эффект >= порога на IS и VAL, "
         "но OOS-условия (q/CI) не выполнены.",
@@ -235,9 +271,16 @@ LOOKAHEAD_POLICY = (
 
 
 def snapshot() -> dict:
-    """Канонический снимок методики (детерминированный порядок ключей)."""
+    """Канонический снимок методики (детерминированный порядок ключей).
+
+    Correction 06: снимок включает method_spec ЦЕЛИКОМ — любое изменение
+    привязки идентификатора метода к фактической функции меняет FREEZE_SHA
+    и делает результаты неповторимыми (это видно).
+    """
+    from . import method_spec  # лениво: без циклического импорта
     return {
         "stage5_version": STAGE5_VERSION,
+        "method_spec": method_spec.method_spec_dict(),
         "horizons": list(HORIZONS),
         "thresholds_atr": list(THRESHOLDS_ATR),
         "atr_period": ATR_PERIOD,
