@@ -1,0 +1,8 @@
+  [fdr] all_null_indep         BY=0.00667 hi=0.01223 BH=0.05533 pass=True
+  [fdr] all_null_rho05         BY=0.00133 hi=0.00485 BH=0.05400 pass=True
+  [fdr] all_null_rho09         BY=0.00467 hi=0.00960 BH=0.05133 pass=True
+  [fdr] pct10_alt_indep        BY=0.00267 hi=0.00684 BH=0.03710 pass=True
+  [fdr] pct10_alt_rho09        BY=0.00533 hi=0.01049 BH=0.04436 pass=True
+  [fdr] updown_pairs_null      BY=0.00867 hi=0.01477 BH=0.04933 pass=True
+  [fdr] overlap_blocks_null    BY=0.00867 hi=0.01477 BH=0.05667 pass=True
+FDR family MC: 7/7 PASS (гейт BY upper <= 0.05)

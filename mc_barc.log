@@ -1,0 +1,18 @@
+  [pilot] bar_clustering sequence a=0.01 1/250 fp=0.0040 upper=0.0223 FAIL
+  [extended] bar_clustering sequence a=0.01 4/950 fp=0.0042 upper=0.0108 PASS
+  [pilot] bar_clustering sequence a=0.05 4/250 fp=0.0160 upper=0.0404 PASS
+  [pilot] bar_clustering sequence a=0.1 8/250 fp=0.0320 upper=0.0619 PASS
+  [pilot] bar_clustering tercile a=0.01 0/250 fp=0.0000 upper=0.0151 PASS
+  [pilot] bar_clustering tercile a=0.05 14/250 fp=0.0560 upper=0.0918 FAIL
+  [extended] bar_clustering tercile a=0.05 38/950 fp=0.0400 upper=0.0544 PASS
+  [pilot] bar_clustering tercile a=0.1 19/250 fp=0.0760 upper=0.1156 PASS
+  [pilot] bar_clustering univariate a=0.01 4/250 fp=0.0160 upper=0.0404 FAIL
+  [extended] bar_clustering univariate a=0.01 10/950 fp=0.0105 upper=0.0193 PASS
+  [confirm] bar_clustering univariate a=0.01 24/2450 fp=0.0098 upper=0.0145 PASS
+  [pilot] bar_clustering univariate a=0.05 15/250 fp=0.0600 upper=0.0966 FAIL
+  [extended] bar_clustering univariate a=0.05 53/950 fp=0.0558 upper=0.0723 PASS
+  [confirm] bar_clustering univariate a=0.05 107/1950 fp=0.0549 upper=0.0659 PASS
+  [pilot] bar_clustering univariate a=0.1 30/250 fp=0.1200 upper=0.1661 FAIL
+  [extended] bar_clustering univariate a=0.1 103/950 fp=0.1084 upper=0.1298 PASS
+  [confirm] bar_clustering univariate a=0.1 204/1950 fp=0.1046 upper=0.1190 PASS
+ГОТОВО: 17 этапов

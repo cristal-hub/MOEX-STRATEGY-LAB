@@ -1,0 +1,8 @@
+config,m,pi0,alpha,fdr_BY,fdr_BY_ci90_hi,fdr_BH,mean_R_BY,sims,BY_gate_pass
+all_null_indep,200,1,0.05,0.00667,0.01223,0.05533,0.01,1500,True
+all_null_rho05,200,1,0.05,0.00133,0.00485,0.054,0,1500,True
+all_null_rho09,200,1,0.05,0.00467,0.0096,0.05133,0,1500,True
+pct10_alt_indep,200,0.9,0.05,0.00267,0.00684,0.0371,0.05,1500,True
+pct10_alt_rho09,200,0.9,0.05,0.00533,0.01049,0.04436,0.04,1500,True
+updown_pairs_null,200,1,0.05,0.00867,0.01477,0.04933,0.02,1500,True
+overlap_blocks_null,200,1,0.05,0.00867,0.01477,0.05667,0.05,1500,True

@@ -22,6 +22,8 @@ import numpy as np
 import pandas as pd
 
 from research.pattern_discovery import config5
+from research.pattern_discovery.method_spec import validate_method_config, \
+    method_spec_dict
 from research.pattern_discovery.stats_tools import (benjamini_yekutieli,
                                                    bh_strict)
 from research.pattern_discovery.analysis import (
@@ -77,6 +79,9 @@ def main(argv=None) -> int:
     args = p.parse_args(argv)
 
     started = time.time()
+    # Correction 06 (ТЗ §1.10): fail-closed сверка конфигурации метода с
+    # фактическими реализациями ДО любых расчётов
+    validate_method_config(config5.STATS)
     out_root = Path(args.out_root)
     out_root.mkdir(parents=True, exist_ok=True)
 
@@ -162,7 +167,7 @@ def main(argv=None) -> int:
                   "n_blocks_primary", "n_blocks_b2", "n_blocks_b5",
                   "n_blocks_b10", "p_method", "p_B",
                   "p_block_dates", "p_seed", "p_estimand", "p_comparison",
-                  "p_wild_diag", "p_status"]
+                  "p_wild_diag", "p_status", "p_gate_reasons"]
         oos_res = oos_res.merge(boot_df[key_cols + p_cols],
                                 on=key_cols, how="left")
         # Correction 05, ТЗ §3: ОСНОВНОЙ метод FDR — BY (контроль при
@@ -173,6 +178,10 @@ def main(argv=None) -> int:
         # Имя колонки q_value_fdr сохраняем: classify_verdicts читает oos_.
         oos_res["q_value_fdr_naive"] = oos_res["q_value_fdr"]
         oos_res["q_value_bh"] = bh_strict(oos_res["p_value_block"].tolist())
+        # Correction 06: сравнительный BH — отдельная колонка
+        # q_value_fdr_bh (classify_verdicts проверяет её наличие и
+        # fail-closed пересчитывает обе колонки из p_value_block)
+        oos_res["q_value_fdr_bh"] = oos_res["q_value_bh"]
         oos_res["q_value_fdr"] = benjamini_yekutieli(
             oos_res["p_value_block"].tolist())
         verdicts = classify_verdicts(val_res, oos_res, pt_oos, freeze)
@@ -224,7 +233,8 @@ def main(argv=None) -> int:
     write_csv(pd.DataFrame([cal_diag]), out_dir / "calendar_diagnostics.csv")
     # Correction 03: машинно-читаемая спецификация гипотез (ТЗ §4.6)
     ci = config5.STATS["ci_policy"]
-    alpha = config5.STATS["fdr_q"]
+    alpha = config5.STATS["alpha_oos_confirmation"]   # порог OOS_C = 0.05
+    alpha_screen = config5.STATS["alpha_screen"]      # порог IS/VAL = 0.10
     spec_rows = []
     for i, (_, r) in enumerate(oos_res.iterrows(), 1):
         _ok = str(r.get("p_status", "")) == "ok" and \
@@ -261,6 +271,8 @@ def main(argv=None) -> int:
                                else r.get("estimand", "prop_diff")),
             "inference_method": ci["p_method"],
             "bootstrap_method": ci["ci_method"],
+            "fdr_method": "BY",
+            "fdr_method_comparative": "BH",
             "block_definition": (
                 "blocks = panel_blocks_from_cuts(cut_before, "
                 f"{int(ci['block_dates'])}): последовательные общие "
@@ -270,6 +282,8 @@ def main(argv=None) -> int:
             "block_length": int(ci["block_dates"]),
             "seed": str(r.get("p_seed", "")),
             "alpha": alpha,
+            "alpha_screen": alpha_screen,
+            "alpha_oos_confirmation": alpha,
             "fdr_family": "OOS_C",
             "family_size": int(len(oos_res)),
             "minimum_data_requirements": f">= {ci['min_calendar_dates']} "
@@ -290,6 +304,23 @@ def main(argv=None) -> int:
     write_csv(pt_boot, out_dir / "finalists_per_ticker_bootstrap_oos.csv")
     if len(verdicts):
         write_csv(verdicts, out_dir / "verdicts.csv")
+    # Correction 06 (ТЗ §5): data_sufficiency_diagnostics.csv — для КАЖДОЙ
+    # гипотезы явный список несработавших гейтов данных (машино-читаемый,
+    # без «молчаливых» Недостаточно данных); пустая причина = гейты пройдены
+    if len(verdicts):
+        diag_cols = ["family", "feature", "side", "horizon",
+                     "threshold_atr", "direction", "verdict",
+                     "failed_criteria", "data_gate_reasons",
+                     "n_event", "n_control", "oos_p_n_calendar_dates",
+                     "oos_p_n_event_dates", "oos_p_n_control_dates",
+                     "oos_p_n_permutation_units", "oos_p_status",
+                     "oos_p_gate_reasons",
+                     "oos_p_method", "alpha", "alpha_screen",
+                     "correction_method"]
+        diag = verdicts[[c for c in diag_cols if c in verdicts.columns]].copy()
+        if "data_gate_reasons" in diag.columns:
+            diag["data_gate_reasons"] = diag["data_gate_reasons"].fillna("")
+        write_csv(diag, out_dir / "data_sufficiency_diagnostics.csv")
     write_json_strict({"verdicts": verdicts.replace({np.nan: None}).to_dict("records")}
                       if len(verdicts) else {"verdicts": []},
                       out_dir / "verdicts.json")
@@ -306,7 +337,8 @@ def main(argv=None) -> int:
             print(f"  per-ticker CI сравнение: {len(pt_cmp)} строк, "
                   f"изменилось: {int(pt_cmp['ci_changed'].sum())}")
     write_json_strict({"reports": frame.reports, "n_hypotheses": config5.N_HYPOTHESES,
-                       "hypothesis_families": config5.STATS["hypothesis_families"]},
+                       "hypothesis_families": config5.STATS["hypothesis_families"],
+                       "method_spec": method_spec_dict()},
                       out_dir / "pipeline_reports.json")
     elapsed = time.time() - started
     quality.to_csv(out_dir / "data_quality_report.csv", index=False)

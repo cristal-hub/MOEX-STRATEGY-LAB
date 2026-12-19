@@ -1,0 +1,6 @@
+  [perm] iid                  sims=300 fp_perm=0.060 fp_naive=0.067 runs_z=-0.014204
+  [perm] ar1_09               sims=300 fp_perm=0.050 fp_naive=0.050 runs_z=-1.44097
+  [perm] overlapping          sims=300 fp_perm=0.073 fp_naive=0.063 runs_z=-5.480152
+  [perm] rare_events          sims=300 fp_perm=0.050 fp_naive=0.057 runs_z=-0.018689
+  [perm] regime_switch        sims=300 fp_perm=0.067 fp_naive=0.070 runs_z=-0.015473
+  [perm] factor               sims=300 fp_perm=0.043 fp_naive=0.047 runs_z=0.099528
