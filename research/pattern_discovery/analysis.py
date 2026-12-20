@@ -328,6 +328,15 @@ def select_candidates(is_results: ScreenResult) -> pd.DataFrame:
         kind="mergesort").reset_index(drop=True)
 
 
+def _valid_event_baseline(event: np.ndarray, valid: np.ndarray) -> tuple[int, int]:
+    """Counts for the same feature-valid universe used by the group masks."""
+    event = np.asarray(event, dtype=bool)
+    valid = np.asarray(valid, dtype=bool)
+    if event.shape != valid.shape:
+        raise ValueError("event and valid masks must have the same shape")
+    return int((event & valid).sum()), int(valid.sum())
+
+
 def _group_masks(sub: pd.DataFrame, cand_row, cut: Tuple[float, float]
                  ) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
     """Маски (группа, контраст) для кандидата на данном сегменте."""
@@ -431,8 +440,7 @@ def evaluate_candidate(bars, tgt, segment, cand: pd.DataFrame,
                 valid = np.isfinite(sub_h[c["feature"]].to_numpy(float))
             else:
                 valid = sub_h[c["feature"]].notna().to_numpy(dtype=bool)
-            denom = int(valid.sum())
-            base_n = int((event & valid).sum())
+            base_n, denom = _valid_event_baseline(event, valid)
             base_p = base_n / denom if denom else np.nan
             lift = p_g / base_p if n_g and base_p and base_p > 0 else np.nan
             l_lo, l_hi = lift_ci_katz(n_eg, n_g, base_n, denom, stats["z_alpha"])
@@ -460,8 +468,7 @@ def evaluate_candidate(bars, tgt, segment, cand: pd.DataFrame,
                 g = int((grp & tk).sum())
                 e = int((event & grp & tk).sum())
                 p_t = e / g if g else np.nan
-                base_t = int((event & tk & valid).sum())
-                valid_t = int((tk & valid).sum())
+                base_t, valid_t = _valid_event_baseline(event, tk & valid)
                 base_pt = base_t / valid_t if valid_t else np.nan
                 lift_t = p_t / base_pt if g and base_pt and base_pt > 0 else np.nan
                 per_ticker.append({"family": c["family"], "feature": c["feature"],
