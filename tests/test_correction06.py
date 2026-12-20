@@ -401,7 +401,7 @@ class TestRepro:
         r = subprocess.run(
             [sys.executable, "-I", str(ROOT
              / "verify_stage5_correction06.py"), "--no-mc-csv"],
-            capture_output=True, text=True,
+            capture_output=True, text=True, encoding="utf-8",
             env={"PATH": "/usr/bin:/bin:/usr/local/bin"})
         # верификатор обязан завершаться 0 (все математические группы PASS)
         assert r.returncode == 0, r.stdout[-800:]
