@@ -250,8 +250,8 @@ def screen_sequence(sub: pd.DataFrame, stage: str) -> pd.DataFrame:
         for feature in BIN_FEATURES:
             col = sub_h[feature]
             valid = col.notna().to_numpy()
-            pat = (col == True).to_numpy() & valid  # noqa: E712
-            not_pat = (col == False).to_numpy() & valid  # noqa: E712
+            pat = (col == True).fillna(False).to_numpy(dtype=bool) & valid  # noqa: E712
+            not_pat = (col == False).fillna(False).to_numpy(dtype=bool) & valid  # noqa: E712
             for thr_label, thr in _Q.items():
                 for direction in ("up", "down"):
                     event, _ = _event_masks(sub_h, thr_label, direction)
@@ -359,8 +359,8 @@ def _group_masks(sub: pd.DataFrame, cand_row, cut: Tuple[float, float]
         return high, mid
     col = sub[feature]
     valid = col.notna().to_numpy()
-    grp = (col == True).to_numpy() & valid  # noqa: E712
-    contrast = (col == False).to_numpy() & valid  # noqa: E712
+    grp = (col == True).fillna(False).to_numpy(dtype=bool) & valid  # noqa: E712
+    contrast = (col == False).fillna(False).to_numpy(dtype=bool) & valid  # noqa: E712
     return grp, contrast
 
 
