@@ -428,10 +428,11 @@ def evaluate_candidate(bars, tgt, segment, cand: pd.DataFrame,
             n_ec = int((event & contrast).sum())
             diff, p_z = two_prop_z(n_eg, n_g, n_ec, n_c)
             if c["family"] == "tercile":
-                denom = int(np.isfinite(sub_h[c["feature"]].to_numpy(float)).sum())
+                valid = np.isfinite(sub_h[c["feature"]].to_numpy(float))
             else:
-                denom = int(sub_h[c["feature"]].notna().sum())
-            base_n = int(event.sum())
+                valid = sub_h[c["feature"]].notna().to_numpy(dtype=bool)
+            denom = int(valid.sum())
+            base_n = int((event & valid).sum())
             base_p = base_n / denom if denom else np.nan
             lift = p_g / base_p if n_g and base_p and base_p > 0 else np.nan
             l_lo, l_hi = lift_ci_katz(n_eg, n_g, base_n, denom, stats["z_alpha"])
@@ -459,8 +460,9 @@ def evaluate_candidate(bars, tgt, segment, cand: pd.DataFrame,
                 g = int((grp & tk).sum())
                 e = int((event & grp & tk).sum())
                 p_t = e / g if g else np.nan
-                base_t = int((event & tk).sum())
-                base_pt = base_t / int(tk.sum()) if tk.sum() else np.nan
+                base_t = int((event & tk & valid).sum())
+                valid_t = int((tk & valid).sum())
+                base_pt = base_t / valid_t if valid_t else np.nan
                 lift_t = p_t / base_pt if g and base_pt and base_pt > 0 else np.nan
                 per_ticker.append({"family": c["family"], "feature": c["feature"],
                                    "side": c["side"], "horizon": c["horizon"],
