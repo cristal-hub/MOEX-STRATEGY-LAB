@@ -387,15 +387,15 @@ def check_calibration_csv(paths: list) -> None:
             break
     check("Wilson CI каждой ячейки пересчитан и совпал", hi_consistent)
     verdicts = _classify_family(last)
-    # Correction 06 (пересимуляция с включением наблюдаемого узла):
-    # tercile CALIBRATED@0.05; univariate И sequence METHOD_NOT_VALIDATED
-    # (overlapping fp=0.0940/0.0710, unequal_vol fp=0.0600)
+    # Correction 07 (поправка №5): tercile И sequence CALIBRATED@0.05;
+    # univariate METHOD_NOT_VALIDATED@0.05 (unequal_vol fp=0.0600 не
+    # устранён; overlapping устранён production-прореживанием в MC)
     check("univariate METHOD_NOT_VALIDATED@0.05",
           verdicts["univariate"] == "METHOD_NOT_VALIDATED",
           str(verdicts))
     check("tercile CALIBRATED@0.05", verdicts["tercile"] == "CALIBRATED")
-    check("sequence METHOD_NOT_VALIDATED@0.05",
-          verdicts["sequence"] == "METHOD_NOT_VALIDATED")
+    check("sequence CALIBRATED@0.05",
+          verdicts["sequence"] == "CALIBRATED")
     from research.pattern_discovery import config5 as _cfg
     check("families_confirmation_banned согласован с MC",
           set(_cfg.STATS["families_confirmation_banned"])
@@ -504,12 +504,18 @@ def main(argv=None) -> int:
     check_fdr_formulas()
     cal_csvs = [] if args.no_mc_csv else list(args.cal_csv)
     if not args.no_mc_csv and not cal_csvs:
-        # приоритет: финальный файл (с исправленным bar_clustering); сплиты
-        # сырые — только если финального нет
-        finals = ["/home/z/my-project/scripts/c06_calib/"
+        # приоритет: финальный файл Correction 07 (поправка №5), затем
+        # финал C06 (с исправленным bar_clustering); сплиты сырые —
+        # только если финалов нет
+        finals = ["/home/z/my-project/scripts/c07_calib/"
+                  "calibration_correction07_final.csv",
+                  "/home/z/my-project/scripts/c06_calib/"
                   "calibration_correction06_final.csv"]
-        if any(Path(c).exists() for c in finals):
-            cal_csvs = [c for c in finals if Path(c).exists()]
+        # Correction 07: финалы — АЛЬТЕРНАТИВЫ (C07 заменяет 9 ячеек C06);
+        # использовать только новейший существующий, не конкатенировать
+        chosen = next((c for c in finals if Path(c).exists()), None)
+        if chosen:
+            cal_csvs = [chosen]
         else:
             for c in ("/home/z/my-project/scripts/c06_splitA/"
                       "calibration_correction06.csv",

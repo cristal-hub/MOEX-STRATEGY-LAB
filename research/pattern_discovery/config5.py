@@ -15,7 +15,7 @@ import copy
 import hashlib
 import json
 
-STAGE5_VERSION = "stage5-correction06-1.0.0"
+STAGE5_VERSION = "stage5-correction07-1.0.0"
 
 # ---------------------------------------------------------------- цели
 HORIZONS = [3, 6, 12, 24, 48]
@@ -72,12 +72,16 @@ STATS = {
                          "(stats_tools.bh_strict); screening IS/VAL: BH "
                          "alpha_screen=0.10",
     # --- Correction 06: семейства, лишённые права подтверждения ----------
-    # MC-калибровка 171 ячейки (calibration_correction06_final.csv, Wilson
-    # upper > допуска при n>=500 на alpha=0.05): univariate (overlapping
-    # fp=0.0710 upper=0.0886; unequal_vol fp=0.0600 upper=0.0765) и
-    # sequence (overlapping fp=0.0940 upper=0.1137) -> METHOD_NOT_VALIDATED.
-    # tercile: CALIBRATED@0.05 (право подтверждения сохраняется).
-    "families_confirmation_banned": ["univariate", "sequence"],
+    # MC-калибровка 171 ячейки (Wilson upper > допуска при n>=500 на
+    # alpha=0.05): univariate (unequal_vol fp=0.0600 upper=0.0765)
+    # -> METHOD_NOT_VALIDATED. tercile: CALIBRATED@0.05.
+    # Correction 07: sequence CALIBRATED@0.05 после поправки №5
+    # (MC-симулятор применяет production-прореживание; overlapping
+    # sequence fp 0.0940 -> 0.0030, upper 0.0088 <= 0.075 — прежний
+    # FAIL был артефактом отсутствия прореживания в MC-сценарии).
+    # univariate остаётся запрещённым: unequal_vol fp=0.0600
+    # (upper 0.0765 > 0.075) не устранён (поправка №4 отклонена).
+    "families_confirmation_banned": ["univariate"],
     # --- Correction 01: доверительный интервал как часть решения ---------
     "ci_policy": {
         "required_for_confirmation": True,   # без фактически рассчитанного CI подтверждение невозможно

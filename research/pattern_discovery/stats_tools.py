@@ -312,6 +312,15 @@ def cliff_delta_contributions(x: np.ndarray, ev: np.ndarray, ct: np.ndarray,
     в одну дату-единицу (общий рыночный шок получает общий вес).
     Возвращает dict: contrib (по строкам), c_date (по датам), null=1,
     point=delta, S матрица дат (для точного ресэмплинга delta), n1/n2 по датам.
+
+    Correction 07: сравнение масштабов между тикерами выполняется НА
+    ВЫЗОВЕ — признак стандартизуется per-ticker до передачи (см.
+    analysis.candidate_panel_stats; MC unequal_vol: нестандартизованный
+    признак нарушает обменяемость меток между тикерами одной даты,
+    FP=0.0600). Стратификация перестановки по (тикер, дата) ОТКЛОНЕНА
+    экспериментально: она фиксирует межтикерные пары, которые
+    перестановка не ресэмплирует — FP на чистых сценариях растёт
+    (ar1_03 pilot: 0.096 против 0.056 у внутридатной перестановки).
     """
     fin = np.isfinite(x)
     ev = ev & fin
@@ -343,9 +352,8 @@ def cliff_delta_contributions(x: np.ndarray, ev: np.ndarray, ct: np.ndarray,
     # содержать ОБЕ группы; NaN не является control (ev/ct уже & fin)
     Ev_d = np.bincount(date_idx[ev], minlength=D).astype(float)
     Ct_d = np.bincount(date_idx[ct], minlength=D).astype(float)
-    # Correction 05: перестановочные единицы — активные даты (есть ОБЕ
-    # группы); строки даты ev U ct, внутридатная s-матрица m_d x m_d
-    # перестановочные единицы: (позиции строк даты в g_rows, k_ev)
+    # перестановочные единицы — активные даты (есть ОБЕ группы); строки
+    # даты ev U ct, перестановка меток внутри даты
     g_date = date_idx[g_rows]
     perm_blocks = []
     for d in range(D):

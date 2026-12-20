@@ -651,6 +651,9 @@ def candidate_panel_stats(sub: pd.DataFrame, cand_row, cut) -> dict:
         # Противоположное сильное движение (excluded) не является контролем.
         # Correction 05: excluded = dn & ~event — строка с ДВУМЯ сильными
         # движениями (up&dn возможна на волатильном баре) остаётся event.
+        # Correction 07: эксперимент с per-ticker стандартизацией признака
+        # отклонён — MC unequal_vol fp 0.0600 -> 0.0650 (не решает;
+        # см. METHOD_SPEC, поправка №4). Estimand — исходный Cliff's delta.
         event, control = _event_masks(sub, thr_label, direction)
         excluded = sub[
             _thr_col("dn" if direction == "up" else "up", thr_label)

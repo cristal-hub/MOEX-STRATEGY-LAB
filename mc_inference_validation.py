@@ -348,6 +348,8 @@ def estimand_state(obs: pd.DataFrame, masks: Tuple[np.ndarray, ...],
     _, grp, contrast, x, _ = masks
     date_idx = obs["date_idx"].to_numpy(int)
     if family == "univariate":
+        # Correction 07: per-ticker стандартизация отклонена экспериментом
+        # (fp unequal_vol 0.0600 -> 0.0650, не решает) — estimand исходный
         st = cliff_delta_contributions(x, masks[0], contrast, date_idx)
         st["estimand"] = "cliffs_delta"
     else:
@@ -421,6 +423,14 @@ def run_sim_once(scenario: str, s: int, family: str, effect: float,
     sim = simulate_market(rng, scenario)
     feat = production_features(sim)
     obs = build_observations(feat, scenario)
+    # Correction 07 (поправка №5): прореживание перекрывающихся окон
+    # ТОТ ЖЕ, что в production (_thin_mask: stride = horizon, фаза 0 от
+    # начала непрерывного блока тикера). В симуляции разрезов нет — блок
+    # есть весь ряд тикера; сетка синхронная (bar = 24·d + b, 24 % 6 == 0),
+    # поэтому фаза (bar % HORIZON == 0) одинакова для всех тикеров.
+    # Для неперекрывающихся сценариев (stride=HORIZON) прореживание
+    # идемпотентно — сохраняет все строки и сиды неизменными.
+    obs = obs[obs["bar"] % HORIZON == 0].reset_index(drop=True)
     if effect > 0:
         obs = _alt_inject(obs, rng, family, effect)
     masks = family_masks(obs, family)
@@ -463,29 +473,47 @@ def _stage_targets(alpha: float) -> List[Tuple[str, int, int]]:
     return st
 
 
-def cmd_calibrate(split: str, out_dir: Path) -> int:
-    """Калибровка 171 ячейки: pilot -> extended -> confirm.
+def cmd_calibrate(split: str, out_dir: Path,
+                  families: List[str] = None,
+                  scenarios: List[str] = None,
+                  ck_name: str = "calibration_correction06.csv") -> int:
+    """Correction 07: families/scenarios — фильтры пересимуляции
+    затронутых поправками №4/№5 ячеек (None = полный сплит как в C06);
+    ck_name — имя чекпоинта/результата (c07: calibration_correction07.csv).
 
-    Панель (scenario, s) — общая для всех 9 ячеек; симуляции накапливаются
-    кумулятивно по этапам; продолжение к следующему этапу — только при
-    wilson_upper > 0.8*допуска; вердикт ячейки — по последнему выполненному
-    этапу. Resume: строки чекпоинта по завершённым этапам скипаются.
+    Протокол C06: pilot -> extended -> confirm; панель (scenario, s) —
+    общая для всех ячеек; симуляции накапливаются кумулятивно по этапам;
+    продолжение к следующему этапу — только при wilson_upper > 0.8*допуска;
+    вердикт ячейки — по последнему выполненному этапу. Resume: строки
+    чекпоинта по завершённым этапам скипаются.
     """
+    families = list(FAMILIES) if families is None else list(families)
+    full_scenarios = sorted(SCENARIOS)
     idx = int(split.split(":")[0])
-    scenarios = sorted(SCENARIOS)[idx::2]
+    if scenarios is None:
+        scenarios = full_scenarios[idx::2]
+    else:
+        scenarios = [sc for sc in full_scenarios
+                     if sc in scenarios and sc in full_scenarios[idx::2]]
     out_dir.mkdir(parents=True, exist_ok=True)
-    ck_path = out_dir / "calibration_correction06.csv"
+    ck_path = out_dir / ck_name
     done_keys: Dict[Tuple[str, str, float], Dict] = {}
     if ck_path.exists():
         ck = pd.read_csv(ck_path)
         for _, r in ck.iterrows():
             done_keys.setdefault((r["scenario"], r["family"],
                                   float(r["alpha"])), {})[str(r["stage"])] = r
-    print(f"сплит {idx}:2: сценарии {scenarios}", flush=True)
+    print(f"сплит {idx}:2: сценарии {scenarios} "
+          f"семейства {families}", flush=True)
     started = time.time()
     ck_rows = []
     for sc in scenarios:
         cells = _cell_states([sc])
+        # Correction 07: в пересимуляцию попадают только затронутые
+        # семейства (фикс №4/№5), остальные ячейки сохраняются из C06
+        for key in list(cells):
+            if key[1] not in families:
+                del cells[key]
         # восстановление из чекпоинта: перенести кумулятивы последнего
         # завершённого этапа; resume-добор консервативен (invalid-счётчик
         # не сохраняется — идёт заново от восстановленного n)
@@ -521,7 +549,12 @@ def cmd_calibrate(split: str, out_dir: Path) -> int:
             sim = simulate_market(rng, sc)
             feat = production_features(sim)
             obs = build_observations(feat, sc)
-            for fam in FAMILIES:
+            # Correction 07 (поправка №5): production-прореживание
+            # (stride=horizon, фаза 0 от начала блока тикера) единообразно
+            # во всех путях MC; для неперекрывающихся сценариев
+            # идемпотентно (byte-проверено на iid/tercile pilot@0.05)
+            obs = obs[obs["bar"] % HORIZON == 0].reset_index(drop=True)
+            for fam in families:
                 a_list = [a for a in ALPHAS
                           if not cells[(sc, fam, a)]["done"]
                           and s >= cells[(sc, fam, a)].get("s_start", 0)
@@ -550,7 +583,7 @@ def cmd_calibrate(split: str, out_dir: Path) -> int:
                     if np.isfinite(p) and p < a:
                         cell["rej"] += 1
             # завершение этапов: ячейки, достигшие N текущего этапа
-            for fam in FAMILIES:
+            for fam in families:
                 for a in ALPHAS:
                     cell = cells[(sc, fam, a)]
                     if cell["done"]:
@@ -861,6 +894,12 @@ def main(argv=None) -> int:
     pc = sub.add_parser("calibrate", help="калибровка 171 ячейки")
     pc.add_argument("--split", required=True, help="0:2 или 1:2")
     pc.add_argument("--out-dir", required=True)
+    # Correction 07: пересимуляция затронутых поправками №4/№5 ячеек
+    pc.add_argument("--families", default=None,
+                    help="фильтр семейств, напр. univariate")
+    pc.add_argument("--scenarios", default=None,
+                    help="фильтр сценариев через запятую")
+    pc.add_argument("--checkpoint", default="calibration_correction06.csv")
     pf = sub.add_parser("fdr", help="family-level FDR MC")
     pf.add_argument("--out-dir", required=True)
     pf.add_argument("--sims", type=int, default=1500)
@@ -872,7 +911,10 @@ def main(argv=None) -> int:
     args = p.parse_args(argv)
     out_dir = Path(args.out_dir)
     if args.cmd == "calibrate":
-        return cmd_calibrate(args.split, out_dir)
+        fams = args.families.split(",") if args.families else None
+        scs = args.scenarios.split(",") if args.scenarios else None
+        return cmd_calibrate(args.split, out_dir, families=fams,
+                             scenarios=scs, ck_name=args.checkpoint)
     if args.cmd == "fdr":
         return cmd_fdr(out_dir, sims=args.sims)
     if args.cmd == "perm":

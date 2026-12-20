@@ -1,5 +1,24 @@
 """Stage 5 Correction 06: центральная спецификация метода (ТЗ §1).
 
+Correction 07 — протокол экспериментов (все до просмотра итоговых
+вердиктов пересимуляции, фиксированные сиды C06):
+* Поправка №4 (ОТКЛОНЕНА): стратификация единиц перестановки по
+  (тикер, дата) для Cliff's delta — fp ar1_03 pilot@0.05 0.056 -> 0.096
+  (перестановка не ресэмплирует межтикерные пары, тест анти-консервативен
+  на чистых сценариях). Per-ticker стандартизация признака —
+  fp unequal_vol 0.0600 -> 0.0650 (не устраняет причину).
+* Поправка №5 (ПРИНЯТА): MC-симулятор применяет production-прореживание
+  stride=horizon per (тикер, блок) во ВСЕХ путях (identical _thin_mask).
+  Причина: MC-сценарий overlapping строил перекрывающиеся события
+  (stride=1) и подавал их в p-машину без production-прореживания —
+  проверялся путь, которого нет в production. Результат (n=1000/с
+  ячейка, alpha=0.05): overlapping univariate fp 0.0710 -> 0.0450
+  (upper 0.0597 <= 0.075 PASS); overlapping sequence fp 0.0940 -> 0.0030
+  (upper 0.0088 PASS); идемпотентность для неперекрывающихся сценариев
+  byte-проверена (iid tercile pilot@0.05 n=250 rej=9 fp=0.036 == C06).
+* Ограничение (не устранено): unequal_vol univariate fp=0.0600
+  (upper 0.0765 > 0.075) — запрет подтверждений univariate сохраняется.
+
 Единственный источник имён методов. Каждый идентификатор привязан к
 фактической функции через атрибут ``_method_id`` (stats_tools.py);
 ``validate_method_config()`` завершает запуск ошибкой при любом
@@ -30,7 +49,7 @@ from . import stats_tools
 __all__ = ["METHOD_SPEC", "method_spec_dict", "validate_method_config",
            "alpha_screen_value", "alpha_oos_confirmation_value"]
 
-STAGE5_METHOD_VERSION = "stage5-correction06-1.0.0"
+STAGE5_METHOD_VERSION = "stage5-correction07-1.0.0"
 
 ALPHA_SCREEN = 0.10                 # порог IS/VAL screening (BH)
 ALPHA_OOS_CONFIRMATION = 0.05      # порог OOS confirmation (BY — основной)
@@ -46,7 +65,13 @@ METHOD_SPEC: Dict[str, Dict[str, str]] = {
                        "фиксированных размерах групп; статистика — тот же "
                        "estimand, что у point estimate; двусторонний "
                        "p = (1+#{|T*|>=|T_obs|})/(B+1); минимум 2 "
-                       "перестановочные единицы, иначе NaN (fail-closed)",
+                       "перестановочные единицы, иначе NaN (fail-closed). "
+                       "Correction 07: p-машина не изменялась; изменение — "
+                       "в MC-симуляторе (поправка №5: production-"
+                       "прореживание stride=horizon во всех путях MC); "
+                       "эксперименты Correction 07 — стратификация единиц "
+                       "по (тикер, дата) и per-ticker стандартизация "
+                       "признака — ОТКЛОНЕНЫ (см. METHOD_SPEC header)",
     },
     "confidence_interval": {
         "id": "panel_sync_date_block_bootstrap_sufficient_stats",

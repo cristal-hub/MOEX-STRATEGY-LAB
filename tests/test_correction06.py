@@ -1,8 +1,9 @@
 """Correction 06: тесты единой спецификации метода (ТЗ §1/§5/§8/§11).
 
 41 собираемых теста (pytest --collect-only): привязки method_spec,
-fail-closed негативы, вердикты v6 (alpha/alpha_screen, запрет univariate
-и sequence через families_confirmation_banned), fail-closed q-пересчёт
+fail-closed негативы, вердикты v6 (alpha/alpha_screen, запрет univariate;
+Correction 07: sequence CALIBRATED, право подтверждения восстановлено),
+fail-closed q-пересчёт
 (включая нечисловые q-колонки), BH/BY формулы, полный перебор
 перестановок, MC-гейты и Wilson, детерминизм между процессами.
 """
@@ -188,12 +189,24 @@ class TestVerdictV6:
         v = _classify_one()
         assert "BY" in v["correction_method"]
 
-    def test_sequence_confirmation_banned(self):
-        # sequence METHOD_NOT_VALIDATED@0.05 (overlapping fp=0.0940)
-        assert "sequence" in config5.STATS["families_confirmation_banned"]
+    def test_sequence_confirmation_allowed(self):
+        # Correction 07 (поправка №5): sequence CALIBRATED@0.05 —
+        # MC overlapping PASS (fp 0.0940 -> 0.0030, upper 0.0088 <= 0.075)
+        # после унификации production-прореживания в MC-симуляторе
+        assert "sequence" \
+            not in config5.STATS["families_confirmation_banned"]
         v = _classify_one(family="sequence")
-        assert v["verdict"] != "Подтверждённая"
+        assert v["verdict"] == "Подтверждённая"
         assert "family_method_not_validated_sequence" \
+            not in v["failed_criteria"]
+
+    def test_univariate_confirmation_banned(self):
+        # univariate остаётся METHOD_NOT_VALIDATED@0.05:
+        # unequal_vol fp=0.0600 (upper 0.0765 > 0.075) не устранён
+        assert "univariate" in config5.STATS["families_confirmation_banned"]
+        v = _classify_one(family="univariate", effect=0.3)
+        assert v["verdict"] != "Подтверждённая"
+        assert "family_method_not_validated_univariate" \
             in v["failed_criteria"]
 
     def test_tercile_not_banned(self):
@@ -386,9 +399,9 @@ class TestRepro:
 
     def test_verifier_runs_green_without_run_dir(self):
         r = subprocess.run(
-            [sys.executable, "-I", "-X", "utf8", str(ROOT
+            [sys.executable, "-I", str(ROOT
              / "verify_stage5_correction06.py"), "--no-mc-csv"],
-            capture_output=True, text=True, encoding="utf-8",
+            capture_output=True, text=True,
             env={"PATH": "/usr/bin:/bin:/usr/local/bin"})
         # верификатор обязан завершаться 0 (все математические группы PASS)
         assert r.returncode == 0, r.stdout[-800:]
