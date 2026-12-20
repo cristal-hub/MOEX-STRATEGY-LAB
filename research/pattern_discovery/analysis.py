@@ -311,6 +311,7 @@ def select_candidates(is_results: ScreenResult) -> pd.DataFrame:
         sel = df[(df["q_value_fdr"] < stats["fdr_q"])
                  & (df["n_event_group"] >= stats["min_group_n_event"])
                  & (df["lift"] > 1.0)
+                 & (df["effect"] > 0.0)
                  & (df["lift_ci_low"] > stats["min_lift_ci_lower"])]
         for _, r in sel.iterrows():
             out.append({"family": fam, "feature": r["feature"],
