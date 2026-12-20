@@ -15,6 +15,13 @@ import json
 import sys
 from pathlib import Path
 
+# Isolated Windows subprocesses may inherit a legacy console encoding.
+# Keep verifier diagnostics (including mathematical symbols) UTF-8.
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
+
 import numpy as np
 import pandas as pd
 
